@@ -7,6 +7,26 @@ import ShortcutsModal from './components/Modals/ShortcutsModal';
 import { classifyIntent } from './agents/IntentClassifier';
 import './App.css';
 
+const AGENT_SERVICE = 'http://127.0.0.1:8000';
+// Every tab belongs to a tab group, and a group has one chat. A tab the user opens is a group of its own; tabs that
+// agents open for a chat (and links opened from that chat) join the chat's group. Membership is explicit: it is set
+// when a tab is created, never guessed from its address or title.
+const ownGroup = (tabId) => `grp-${tabId}`;
+const groupOf = (tab) => tab?.groupId || ownGroup(tab?.id);
+
+// A tab joins its group right after the group's last tab, so a group stays together in the strip.
+function insertIntoGroup(tabs, newTab) {
+  let at = -1;
+  tabs.forEach((t, i) => { if (groupOf(t) === newTab.groupId) at = i; });
+  if (at < 0) return [...tabs, newTab];
+  return [...tabs.slice(0, at + 1), newTab, ...tabs.slice(at + 1)];
+}
+
+// Tell the backend a tab closed: it leaves its group; the chat closes only when the group has no tabs left.
+const reportTabClosed = (tabId) => {
+  fetch(`${AGENT_SERVICE}/chat/tabs/${encodeURIComponent(tabId)}/closed`, { method: 'POST' }).catch(() => {});
+};
+
 export default function App() {
   // Master Tab State
   const [tabs, setTabs] = useState([
@@ -19,9 +39,14 @@ export default function App() {
       isLoading: false,
       isBookmarked: false,
       canGoBack: false,
-      canGoForward: false
+      canGoForward: false,
+      groupId: ownGroup('tab-1'),
     }
   ]);
+  const [groupTitles, setGroupTitles] = useState({}); // groupId -> the chat's title, shown on the group chip
+  // groupId -> { state: working | done | failed | stopped, since }: what the AI is doing in each group, drawn in the
+  // tab strip. A finished state stays until you have looked at that group, so a background group that finished is seen.
+  const [groupActivity, setGroupActivity] = useState({});
 
   const [activeTabId, setActiveTabId] = useState('tab-1');
   const [isChatOpen, setIsChatOpen] = useState(false);
@@ -45,7 +70,8 @@ export default function App() {
         if (tabId === '__agent_tab__' && data.tabId) {
           const shouldFocus = workingAgentTabsRef.current.size === 0;
           workingAgentTabsRef.current.add(data.tabId);
-          setTabs(prevTabs => prevTabs.some(t => t.id === data.tabId) ? prevTabs : [...prevTabs, {
+          setTabs(prevTabs => prevTabs.some(t => t.id === data.tabId) ? prevTabs : insertIntoGroup(prevTabs, {
+            groupId: data.groupId || ownGroup(data.tabId),
             id: data.tabId,
             title: data.label || data.url,
             url: data.url,
@@ -59,8 +85,14 @@ export default function App() {
             agentLabel: data.label,
             agentStep: '',
             agentSince: Date.now(),
-          }]);
+          }));
           if (shouldFocus) setActiveTabId(data.tabId);
+          return;
+        }
+
+        // An agent moved to another tab of its group: show that tab
+        if (tabId === '__activate_tab__' && data.tabId) {
+          setActiveTabId(data.tabId);
           return;
         }
 
@@ -93,6 +125,7 @@ export default function App() {
               isBookmarked: false,
               canGoBack: false,
               canGoForward: false,
+              groupId: ownGroup(newTabId),
             };
             return [...prevTabs, newTab];
           });
@@ -163,8 +196,8 @@ export default function App() {
     }
   };
 
-  // Add new tab
-  const handleAddTab = (initialUrl = 'comex://launchpad') => {
+  // Add new tab. Without a group it is a group (and a chat) of its own; with one it joins that group's chat.
+  const handleAddTab = (initialUrl = 'comex://launchpad', groupId = null) => {
     const newTabId = `tab-${Date.now()}`;
     if (window.nexusNative?.tabs) {
       window.nexusNative.tabs.create(newTabId, initialUrl);
@@ -175,14 +208,65 @@ export default function App() {
       url: initialUrl,
       history: [initialUrl],
       historyIndex: 0,
-      isLoading: false,
+      isLoading: initialUrl !== 'comex://launchpad',
       isBookmarked: false,
       canGoBack: false,
-      canGoForward: false
+      canGoForward: false,
+      groupId: groupId || ownGroup(newTabId),
     };
-    setTabs(prev => [...prev, newTab]);
+    setTabs(prev => (groupId ? insertIntoGroup(prev, newTab) : [...prev, newTab]));
     setActiveTabId(newTabId);
+    if (groupId) {
+      fetch(`${AGENT_SERVICE}/chat/groups/join`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ group_id: groupId, tab_id: newTabId, role: 'link' }),
+      }).catch(() => {});
+    }
+    return newTabId;
   };
+
+  // A link clicked in the chat opens in a new tab of that chat's group
+  const handleOpenLinkInGroup = (url, groupId) => {
+    if (!/^https?:\/\//i.test(url || '')) return;
+    handleAddTab(url, groupId);
+  };
+
+  // After a run: close the agent tabs that are no longer needed, and show the one holding the answer.
+  // Side effects run once, outside the state updater (React may call updaters twice).
+  const tabsRef = useRef(tabs);
+  tabsRef.current = tabs;
+  const handleCloseTabs = (ids, focusId = null) => {
+    const current = tabsRef.current;
+    const closing = new Set((ids || []).filter((id) => id && id !== focusId && current.some((t) => t.id === id)));
+    if (current.length - closing.size < 1) return; // never close the last tab
+    closing.forEach((id) => {
+      workingAgentTabsRef.current.delete(id);
+      window.nexusNative?.tabs?.destroy(id);
+      reportTabClosed(id);
+    });
+    if (closing.size) setTabs((prev) => prev.filter((t) => !closing.has(t.id)));
+    if (focusId && current.some((t) => t.id === focusId)) setActiveTabId(focusId);
+  };
+
+  // A finished group's mark clears a few seconds after you look at it
+  const activeGroupId = activeTab ? (activeTab.groupId || ownGroup(activeTab.id)) : null;
+  const activeGroupState = activeGroupId ? groupActivity[activeGroupId]?.state : null;
+  useEffect(() => {
+    if (!activeGroupId || !activeGroupState || activeGroupState === 'working') return undefined;
+    const t = setTimeout(() => setGroupActivity((prev) => {
+      if (prev[activeGroupId]?.state === 'working') return prev;
+      const next = { ...prev };
+      delete next[activeGroupId];
+      return next;
+    }), 6000);
+    return () => clearTimeout(t);
+  }, [activeGroupId, activeGroupState]);
+
+  // Keep a valid active tab if the active one was closed by handleCloseTabs
+  useEffect(() => {
+    if (!tabs.some((t) => t.id === activeTabId) && tabs.length) setActiveTabId(tabs[tabs.length - 1].id);
+  }, [tabs, activeTabId]);
 
   // Select active tab
   const handleSelectTab = (id) => {
@@ -192,6 +276,7 @@ export default function App() {
   // Close tab
   const handleCloseTab = (idToClose) => {
     workingAgentTabsRef.current.delete(idToClose);
+    reportTabClosed(idToClose);
     if (tabs.length === 1) {
       // Don't close last tab; reset it to launchpad instead
       const remainingId = tabs[0].id;
@@ -207,7 +292,8 @@ export default function App() {
         isLoading: false,
         isBookmarked: false,
         canGoBack: false,
-        canGoForward: false
+        canGoForward: false,
+        groupId: ownGroup(`${remainingId}-${Date.now()}`), // a fresh chat for the reset tab
       }]);
       setActiveTabId(remainingId);
       return;
@@ -446,7 +532,8 @@ export default function App() {
           isLoading: true,
           isBookmarked: false,
           canGoBack: false,
-          canGoForward: false
+          canGoForward: false,
+          groupId: ownGroup(newTabId),
         };
 
         setTabs((prev) => [...prev, newTab]);
@@ -476,6 +563,8 @@ export default function App() {
       <BrowserNavbar
         tabs={tabs}
         activeTabId={activeTabId}
+        groupTitles={groupTitles}
+        groupActivity={groupActivity}
         onSelectTab={handleSelectTab}
         onAddTab={() => handleAddTab('comex://launchpad')}
         onCloseTab={handleCloseTab}
@@ -510,7 +599,12 @@ export default function App() {
           isOpen={isChatOpen}
           onClose={() => setIsChatOpen(false)}
           activeTab={activeTab}
+          tabs={tabs}
           onSelectTab={handleSelectTab}
+          onOpenLink={handleOpenLinkInGroup}
+          onCloseTabs={handleCloseTabs}
+          onGroupTitle={(groupId, title) => setGroupTitles((prev) => (prev[groupId] === title ? prev : { ...prev, [groupId]: title }))}
+          onGroupActivity={(groupId, activity) => setGroupActivity((prev) => ({ ...prev, [groupId]: activity }))}
           width={drawerWidth}
           onWidthChange={setDrawerWidth}
         />

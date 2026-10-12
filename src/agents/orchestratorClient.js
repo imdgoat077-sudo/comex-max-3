@@ -9,12 +9,13 @@
 
 const AGENT_SERVICE_URL = 'http://127.0.0.1:8000';
 
-export async function runSwarm(userPrompt, { onTaskUpdate, signal } = {}) {
+// conversation: { conversation_id, group_id, ui_tab_id, taskId } ties the run to its chat; its agents' tabs join the group
+export async function runSwarm(userPrompt, { onTaskUpdate, signal, conversation } = {}) {
   const response = await fetch(`${AGENT_SERVICE_URL}/agent/orchestrate/stream`, {
     method: 'POST',
     signal,
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ user_request: userPrompt })
+    body: JSON.stringify({ user_request: userPrompt, ...(conversation || {}) })
   });
 
   if (!response.ok || !response.body) {
@@ -76,6 +77,8 @@ export async function runSwarm(userPrompt, { onTaskUpdate, signal } = {}) {
     success: finalPayload.success,
     sources: finalPayload.sources || [],
     followUp: finalPayload.follow_up || null,
+    agentTabIds: finalPayload.agent_tab_ids || [],
+    resultTabId: finalPayload.result_tab_id || null,
   };
 }
 

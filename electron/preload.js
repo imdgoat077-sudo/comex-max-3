@@ -17,7 +17,10 @@ contextBridge.exposeInMainWorld('nexusNative', {
     setBounds: (bounds) => ipcRenderer.send('tabs-set-bounds', bounds),
     createHiddenAgentTab: (tabId, url) => ipcRenderer.send('tabs-create-hidden-agent', tabId, url),
     destroyHiddenAgentTab: (tabId) => ipcRenderer.send('tabs-destroy-hidden-agent', tabId),
-    openAgentTab: (tabId, url, label) => ipcRenderer.invoke('tabs-open-agent', { tabId, url, label }),
+    openAgentTab: (tabId, url, label, groupId) => ipcRenderer.invoke('tabs-open-agent', { tabId, url, label, groupId }),
+    getTabInfo: (tabId) => ipcRenderer.invoke('tabs-get-info', tabId),
+    requestActivate: (tabId) => ipcRenderer.send('tabs-request-activate', tabId),
+    getActiveTarget: () => ipcRenderer.invoke('tabs-get-active-target'),
     setAgentStatus: (tabId, status, step) => ipcRenderer.send('tabs-set-agent-status', tabId, status, step),
     setAgentStep: (tabId, step) => ipcRenderer.send('tabs-set-agent-step', tabId, step),
     onUpdate: (callback) => {

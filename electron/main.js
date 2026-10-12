@@ -305,11 +305,23 @@ function attachTabListeners(tabId, view) {
     notifyRenderer(tabId, { isAudible: false });
   });
 
-  webContents.setWindowOpenHandler(({ url }) => {
-    console.log('[NAV] window-open-handler triggered for url:', url);
+  webContents.setWindowOpenHandler(({ url, disposition }) => {
+    console.log('[NAV] window-open-handler triggered for url:', url, 'disposition:', disposition);
     if (url.startsWith('http://') || url.startsWith('https://')) {
+      const opener = agentOverlays.get(tabId);
+      if (opener && opener.status === 'working' && (disposition === 'foreground-tab' || disposition === 'background-tab')) {
+        // A link that wants a new tab (target="_blank"). The agent works in this tab, and a new tab would move your
+        // view away from the work while the agent carried on here unseen. Open the link here, as a plain click would.
+        console.log('[NAV] Agent tab, opening the link in the same tab:', tabId, url);
+        loadTabUrl({ webContents }, url);
+        return { action: 'deny' };
+      }
       const newTabId = `tab-${Date.now()}`;
       console.log('[NAV] Creating new tab:', newTabId, 'for url:', url);
+      if (opener && opener.status === 'working') {
+        // The agent's page opened a new tab and the app is about to switch to it: the light follows the work.
+        agentOverlays.set(newTabId, { status: 'working', step: opener.step, holdUntil: 0, parent: tabId });
+      }
       notifyRenderer('__new_tab__', { newTabId, url });
     }
     return { action: 'deny' };
@@ -561,6 +573,19 @@ function updateAgentShield() {
 }
 
 
+// Safety net: other code paths add or move the tab view. While a shield is up, make sure it is still the top
+// view and still matches the page it covers; if not, put it back. Cheap: two bounds reads every 400 ms.
+setInterval(() => {
+  if (!agentShieldAttached || !agentShield || agentShield.webContents.isDestroyed() || !mainWindow || mainWindow.isDestroyed()) return;
+  const view = activeTabId ? views.get(activeTabId) : null;
+  if (!view || view.webContents.isDestroyed()) return;
+  const kids = mainWindow.contentView.children;
+  const a = view.getBounds();
+  const b = agentShield.getBounds();
+  const same = a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+  if (kids[kids.length - 1] !== agentShield || !same) updateAgentShield();
+}, 400);
+
 ipcMain.on('tabs-create', (event, tabId, url) => {
   if (!isAuthorizedSender(event)) return;
   if (typeof tabId !== 'string' || !tabId) return;
@@ -597,18 +622,43 @@ ipcMain.on('tabs-destroy-hidden-agent', (event, tabId) => {
 });
 
 // Visible tab opened for a multi-agent worker: shown in the tab bar so the user can watch it.
-ipcMain.handle('tabs-open-agent', async (event, { tabId, url, label } = {}) => {
+ipcMain.handle('tabs-open-agent', async (event, { tabId, url, label, groupId } = {}) => {
   if (!isAuthorizedSender(event)) throw new Error('Unauthorized sender');
   if (typeof tabId !== 'string' || !AGENT_TAB_ID_PATTERN.test(tabId)) throw new Error('Invalid agent tab id');
   if (views.has(tabId)) throw new Error(`Tab ${tabId} already exists`);
   const safeLabel = typeof label === 'string' ? label.slice(0, 120) : '';
+  // The chat (tab group) this agent works for; the tab joins that group in the tab strip.
+  const safeGroup = typeof groupId === 'string' && AGENT_TAB_ID_PATTERN.test(groupId) ? groupId : null;
 
   const view = createTabView();
   views.set(tabId, view);
   attachTabListeners(tabId, view);
   loadTabUrl(view, url);
-  notifyRenderer('__agent_tab__', { tabId, url, label: safeLabel });
+  // A worker tab exists to be worked in: it is marked working from the moment it opens. (The chat marks it too, but
+  // its "task started" message arrives before this tab exists, so that mark is dropped and cannot be relied on.)
+  agentOverlays.set(tabId, { status: 'working', step: safeLabel, holdUntil: 0 });
+  notifyRenderer('__agent_tab__', { tabId, url, label: safeLabel, groupId: safeGroup });
   return getDevToolsTargetId(view.webContents);
+});
+
+// One tab's debugging target, address and title, so the backend can let a group's agent move to that tab.
+ipcMain.handle('tabs-get-info', async (event, tabId) => {
+  if (!isAuthorizedSender(event)) throw new Error('Unauthorized sender');
+  const view = typeof tabId === 'string' ? views.get(tabId) : null;
+  if (!view || view.webContents.isDestroyed()) return null;
+  return {
+    tabId,
+    targetId: await getDevToolsTargetId(view.webContents),
+    url: view.webContents.getURL(),
+    title: view.webContents.getTitle(),
+  };
+});
+
+// The agent moved to another tab of its group: ask the interface to show that tab.
+ipcMain.on('tabs-request-activate', (event, tabId) => {
+  if (!isAuthorizedSender(event)) return;
+  if (typeof tabId !== 'string' || !views.has(tabId)) return;
+  notifyRenderer('__activate_tab__', { tabId });
 });
 
 const cleanStep = (step) => (typeof step === 'string' ? step.replace(/\s+/g, ' ').trim().slice(0, 120) : '');
@@ -620,6 +670,9 @@ ipcMain.on('tabs-set-agent-status', (event, tabId, status, step) => {
   if (status === 'idle') {
     agentOverlays.delete(tabId);
     notifyRenderer(tabId, { agentStatus: null, agentStep: '' });
+    for (const [childId, child] of agentOverlays) {
+      if (child.parent === tabId) { agentOverlays.delete(childId); notifyRenderer(childId, { agentStatus: null, agentStep: '' }); }
+    }
     updateAgentShield();
     return;
   }
@@ -630,8 +683,20 @@ ipcMain.on('tabs-set-agent-status', (event, tabId, status, step) => {
   const holdUntil = status === 'working' ? 0 : Date.now() + 1500;
   agentOverlays.set(tabId, { status, step: nextStep, holdUntil });
   notifyRenderer(tabId, { agentStatus: status, agentStep: nextStep });
+  for (const [childId, child] of agentOverlays) {
+    if (child.parent === tabId) { agentOverlays.set(childId, { status, step: nextStep, holdUntil, parent: tabId }); notifyRenderer(childId, { agentStatus: status, agentStep: nextStep }); }
+  }
   updateAgentShield();
   if (holdUntil) setTimeout(updateAgentShield, 1560);
+});
+
+// Which tab the user is looking at, as a debugging target id. The backend asks for this at the start of a run so a
+// single agent works in the tab on screen, instead of guessing from the order of Chrome's target list.
+ipcMain.handle('tabs-get-active-target', async (event) => {
+  if (!isAuthorizedSender(event)) throw new Error('Unauthorized sender');
+  const view = activeTabId ? views.get(activeTabId) : null;
+  if (!view || view.webContents.isDestroyed()) return null;
+  return { tabId: activeTabId, targetId: await getDevToolsTargetId(view.webContents) };
 });
 
 // The Stop button on the shield: hand the request to the React shell, which owns stopping agents.

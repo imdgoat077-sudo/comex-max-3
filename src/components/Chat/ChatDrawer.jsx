@@ -1,9 +1,10 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import {
   X, ArrowUp, Square, Copy, Check, ChevronRight, ChevronDown, Brain, ArrowLeft,
-  SquarePen, RefreshCw, Trash2, Plus, Loader2, Circle, Minus, ExternalLink, Users, User, CornerDownLeft
+  SquarePen, RefreshCw, Trash2, Plus, Circle, Minus, ExternalLink, Users, User, CornerDownLeft, Plane, Search, FileText, Scale, Newspaper, History
 } from 'lucide-react';
 import MarkdownRenderer, { hasMarkdownTable } from './MarkdownRenderer';
+import { OrbitMark, ShimmerLabel, SwarmOrbit, SwarmStage } from './LiveStage';
 import { runSwarm, stopSwarmRun, respondToSwarmApproval } from '../../agents/orchestratorClient';
 import './ChatDrawer.css';
 
@@ -44,8 +45,22 @@ const markAgentTab = (tabId, status, step) => { if (tabId) tabsBridge()?.setAgen
 
 const TERMINAL_STATUSES = new Set(['completed', 'failed', 'cancelled', 'blocked']);
 
-function StatusIcon({ status }) {
-  if (status === 'running') return <Loader2 size={14} className="status-icon status-running animate-spin" aria-label="Running" />;
+// How a multi-agent run shows its progress; chosen in the Memory view, kept per person.
+const SWARM_ANIMATION_KEY = 'comex.swarmAnimation';
+const SWARM_ANIMATIONS = [
+  { key: 'orbit', label: 'Orbit', hint: 'One dot per agent. It circles while the agent works and settles when it finishes.' },
+  { key: 'scene', label: 'Scene', hint: 'A planner, one window per agent and a result node, drawn out in full.' },
+];
+const readSwarmAnimation = () => {
+  try { return localStorage.getItem(SWARM_ANIMATION_KEY) === 'scene' ? 'scene' : 'orbit'; } catch { return 'orbit'; }
+};
+// Two agents working and one finished, for the previews in the Memory view
+const DEMO_AGENTS = [
+  { status: 'completed', stepCount: 4 }, { status: 'running', stepCount: 2 }, { status: 'running', stepCount: 1 },
+];
+
+function StatusIcon({ status, live = false }) {
+  if (status === 'running') return <span className={`status-dot status-running${live ? ' is-live' : ''}`} role="img" aria-label="Running" />;
   if (status === 'completed') return <Check size={14} className="status-icon status-ok" aria-label="Done" />;
   if (status === 'failed' || status === 'blocked') return <X size={14} className="status-icon status-err" aria-label="Failed" />;
   if (status === 'cancelled') return <Minus size={14} className="status-icon status-muted" aria-label="Stopped" />;
@@ -87,7 +102,7 @@ function SkeletonRows({ count = 2 }) {
   );
 }
 
-function RunPanel({ run, onOpenTab }) {
+function RunPanel({ run, onOpenTab, animation = 'orbit' }) {
   const isLive = !['done', 'failed', 'stopped'].includes(run.phase);
   const now = useNow(isLive);
   const [expanded, setExpanded] = useState(true);
@@ -96,23 +111,35 @@ function RunPanel({ run, onOpenTab }) {
   const finished = run.agents.filter((a) => a.status === 'completed').length;
   const n = run.agents.length;
   let headline = RUN_PHASE_LABEL[run.phase];
-  if (run.phase === 'working' && n > 0) headline = n === 1 ? 'Agent is working' : `${working} of ${n} agents working`;
+  if (run.phase === 'working' && n > 0) {
+    // between the last agent finishing and the results being combined nobody is working, so say what has happened
+    headline = working === 0 && finished > 0 ? `${finished} of ${n} agents finished` : n === 1 ? 'Agent is working' : `${working} of ${n} agents working`;
+  }
   if (run.phase === 'done' && n > 0) {
     headline = n === 1
       ? (finished ? 'Agent finished' : 'Agent stopped')
       : finished === n ? `${n} agents finished` : `${finished} of ${n} agents finished`;
   }
 
+  const [settling, setSettling] = useState(false); // the stage stays up briefly after the last agent so the result node settles
   useEffect(() => {
-    if (run.phase === 'done') setExpanded(false);
+    if (run.phase !== 'done') return undefined;
+    setExpanded(false);
+    setSettling(true);
+    const t = setTimeout(() => setSettling(false), 1700);
+    return () => clearTimeout(t);
   }, [run.phase]);
 
   return (
     <section className={`run-panel run-${run.phase}`} aria-label="Multi-agent run" aria-live="polite">
-      {isLive && <div className="run-progress" aria-hidden="true" />}
+      {animation === 'scene' && (isLive || settling) && <SwarmStage agents={run.agents} phase={run.phase} />}
       <button type="button" className="run-header" onClick={() => setExpanded((v) => !v)} aria-expanded={expanded}>
-        <StatusIcon status={isLive ? 'running' : run.phase === 'done' ? 'completed' : run.phase === 'stopped' ? 'cancelled' : 'failed'} />
-        <span className="run-headline">{headline}</span>
+        {animation === 'orbit' && (isLive || settling)
+          ? <SwarmOrbit agents={run.agents} phase={run.phase} />
+          : <StatusIcon status={isLive ? 'running' : run.phase === 'done' ? 'completed' : run.phase === 'stopped' ? 'cancelled' : 'failed'} />}
+        {animation === 'orbit' && isLive
+          ? <ShimmerLabel className="run-headline" text={headline} />
+          : <span className="run-headline">{headline}</span>}
         <span className="run-elapsed">{formatDuration(elapsed)}</span>
         {expanded ? <ChevronDown size={14} className="run-chevron" /> : <ChevronRight size={14} className="run-chevron" />}
       </button>
@@ -164,6 +191,65 @@ function RunPanel({ run, onOpenTab }) {
   );
 }
 
+// ── Chats per tab group ───────────────────────────────────────────────────────────────────────────
+// Every tab belongs to a group (see App.jsx); a group has one chat, stored by the backend (SQLite), so it survives
+// closing the drawer and restarting the app. The drawer shows the chat of the active tab's group.
+const AGENT_SERVICE = 'http://127.0.0.1:8000';
+const EMPTY_THREAD = { conversationId: null, messages: [], status: 'idle' };
+const groupIdOf = (tab) => (tab ? tab.groupId || `grp-${tab.id}` : null);
+
+async function postJson(path, body) {
+  const r = await fetch(`${AGENT_SERVICE}${path}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  if (!r.ok) throw new Error(`${path} answered ${r.status}`);
+  return r.json();
+}
+
+function storedTime(seconds) {
+  return seconds ? new Date(seconds * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+}
+
+// A stored message (backend) as the drawer draws it
+function toUiMessage(m) {
+  if (m.role === 'user') return { id: m.id, sender: 'user', text: m.content, timestamp: storedTime(m.created_at), restored: true };
+  const meta = m.meta || {};
+  const status = meta.status || 'completed';
+  const ui = {
+    id: m.id,
+    sender: 'assistant',
+    text: m.content,
+    content: m.content,
+    status,
+    failed: status === 'failed',
+    statusLabel: status === 'failed' ? "Couldn't finish" : status === 'stopped' ? 'Stopped' : (meta.is_conversational ? '' : 'Done'),
+    is_conversational: Boolean(meta.is_conversational),
+    activity: (meta.activity || []).map((a, i) => ({ id: `${m.id}_${i}`, ...a })),
+    task_outcome: meta.task_outcome || null,
+    durationMs: meta.durationMs ?? meta.duration_ms ?? null,
+    timestamp: storedTime(m.created_at),
+    restored: true,
+  };
+  if (meta.helpers?.length) ui.helpers = meta.helpers;
+  if (m.kind === 'run') {
+    const startedAt = (m.created_at || 0) * 1000 - (meta.duration_ms || 0);
+    ui.kind = 'run';
+    ui.run = {
+      phase: status === 'completed' ? 'done' : status === 'stopped' ? 'stopped' : 'failed',
+      startedAt,
+      endedAt: (m.created_at || 0) * 1000,
+      agents: (meta.run?.agents || []).map((a) => ({ ...a, status: a.status === 'running' ? 'cancelled' : a.status })),
+    };
+  }
+  return ui;
+}
+
+// An agent that was never reported finished must not be shown as working once the run is over. The single agent
+// stops its helpers when it answers, so they settle as stopped; a swarm run only returns after every worker ended.
+function settleAgents(agents, status = 'cancelled') {
+  return agents?.map((a) => (a.status === 'running' || a.status === 'queued' ? { ...a, status, currentStep: null, endedAt: Date.now() } : a));
+}
+
 // Helper agents started by the single agent, shaped like a multi-agent run for RunPanel
 function helperRun(helpers) {
   const running = helpers.some((h) => h.status === 'running' || h.status === 'queued');
@@ -177,14 +263,14 @@ function helperRun(helpers) {
 
 const SUGGESTIONS = {
   single: [
-    'Summarize this page',
-    'Find the cheapest flight from Bengaluru to Delhi next Friday',
-    'Open YouTube and search for lo-fi beats',
+    { icon: Plane, text: 'Find the cheapest direct flight from Bengaluru to Delhi next Friday' },
+    { icon: Search, text: 'Check train tickets from Chennai to Bengaluru this weekend' },
+    { icon: FileText, text: 'Summarize this page' },
   ],
   multi: [
-    'Compare the best headphones under ₹3,000 on Amazon and Flipkart',
-    'Compare the top stories on Hacker News and Lobsters',
-    'Research the pros and cons of Rust vs Go for a web backend',
+    { icon: Plane, text: 'Compare flights from Bengaluru to Delhi on three booking sites' },
+    { icon: Scale, text: 'Compare the best headphones under ₹3,000 on Amazon and Flipkart' },
+    { icon: Newspaper, text: 'Research the pros and cons of Rust vs Go for a web backend' },
   ],
 };
 
@@ -192,16 +278,18 @@ function EmptyState({ isMultiAgentMode, onPick }) {
   const items = isMultiAgentMode ? SUGGESTIONS.multi : SUGGESTIONS.single;
   return (
     <div className="chat-empty">
-      <h2 className="chat-empty-title">{isMultiAgentMode ? 'What should the agents work on?' : 'What can Comex do for you?'}</h2>
+      <span className="chat-empty-mark" aria-hidden="true" />
+      <h2 className="chat-empty-title">{isMultiAgentMode ? 'What should the agents work on?' : 'What should Comex do?'}</h2>
       <p className="chat-empty-text">
         {isMultiAgentMode
-          ? 'Comex splits the task across up to four agents. Each opens its own tab so you can watch, then the results are compared into one answer.'
-          : 'Comex works in the current tab: it can read the page, search, click and fill in forms for you.'}
+          ? 'Up to four agents each open a tab, work in parallel, and the results come back as one answer.'
+          : 'Comex works in the tab you have open: it reads the page, searches, clicks and fills in forms. It asks before anything is booked or sent.'}
       </p>
       <ul className="chat-suggestions">
-        {items.map((text) => (
+        {items.map(({ icon: Icon, text }) => (
           <li key={text}>
             <button type="button" className="chat-suggestion" onClick={() => onPick(text)}>
+              <Icon size={15} className="chat-suggestion-icon" aria-hidden="true" />
               <span>{text}</span>
               <CornerDownLeft size={13} className="chat-suggestion-go" aria-hidden="true" />
             </button>
@@ -216,36 +304,111 @@ export default function ChatDrawer({
   isOpen,
   onClose,
   activeTab,
+  tabs = [],
   onSelectTab,
+  onOpenLink,
+  onCloseTabs,
+  onGroupTitle,
+  onGroupActivity,
   width = DRAWER_WIDTH,
   onWidthChange,
 }) {
   const [isMultiAgentMode, setIsMultiAgentMode] = useState(false);
-  const [conversationId, setConversationId] = useState(() => 'conv_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8));
-  const [messages, setMessages] = useState([]);
+  // groupId -> { conversationId, messages, status }. The visible chat is the active tab's group's.
+  const [threads, setThreads] = useState({});
+  const threadsRef = useRef(threads);
+  threadsRef.current = threads;
+  const groupId = groupIdOf(activeTab);
+  const thread = (groupId && threads[groupId]) || EMPTY_THREAD;
+  const messages = thread.messages;
+  const conversationId = thread.conversationId;
+  // Updates one group's messages, whichever group is on screen: a run keeps writing into the chat it started in.
+  const setMessagesFor = useCallback((gid) => (updater) => setThreads((prev) => {
+    const t = prev[gid] || EMPTY_THREAD;
+    const next = typeof updater === 'function' ? updater(t.messages) : updater;
+    return { ...prev, [gid]: { ...t, messages: next } };
+  }), []);
+  const setMessages = setMessagesFor(groupId);
+  // Runs are per tab group: each group can have one task running while other groups run theirs.
+  const runsRef = useRef({}); // groupId -> live run { mode, taskId, controller, runId, messageId, tabId, stopping }
+  const [runs, setRuns] = useState({}); // groupId -> { mode, startedAt }, what the interface draws
+  const beginRun = (gid, run) => {
+    runsRef.current[gid] = run;
+    setRuns((prev) => ({ ...prev, [gid]: { mode: run.mode, startedAt: Date.now() } }));
+    onGroupActivity?.(gid, { state: 'working', mode: run.mode, since: Date.now() });
+  };
+  const endRun = (gid, state) => {
+    delete runsRef.current[gid];
+    setRuns((prev) => { const next = { ...prev }; delete next[gid]; return next; });
+    onGroupActivity?.(gid, { state, since: Date.now() });
+  };
+  const isTyping = Boolean(groupId && runs[groupId]); // a task is running in the chat on screen
+  const [historyList, setHistoryList] = useState(null); // earlier conversations, for the history view
   const [input, setInput] = useState('');
-  const [isTyping, setIsTyping] = useState(false);
   const [expandedActivity, setExpandedActivity] = useState({});
-  const [activeSingleAgentMessageId, setActiveSingleAgentMessageId] = useState(null);
   const [copiedId, setCopiedId] = useState(null);
-  const [activeDrawerTab, setActiveDrawerTab] = useState('chat'); // 'chat' | 'brain'
-  const [brainSection, setBrainSection] = useState('user_memory'); // 'user_memory' | 'skills' | 'reflections' | 'adapters'
+  const [activeDrawerTab, setActiveDrawerTab] = useState('chat'); // 'chat' | 'brain' | 'history'
+  const [brainSection, setBrainSection] = useState('user_memory'); // 'user_memory' | 'skills' | 'reflections' | 'adapters' | 'settings'
+  const [swarmAnimation, setSwarmAnimation] = useState(readSwarmAnimation);
+  const chooseSwarmAnimation = (key) => {
+    setSwarmAnimation(key);
+    try { localStorage.setItem(SWARM_ANIMATION_KEY, key); } catch { /* the choice just will not be remembered */ }
+  };
   const [userMemories, setUserMemories] = useState([]);
   const [skills, setSkills] = useState([]);
   const [reflections, setReflections] = useState([]);
   const [adapters, setAdapters] = useState([]);
+  const [lessons, setLessons] = useState([]);
   const [memoryStats, setMemoryStats] = useState(null);
   const [newKey, setNewKey] = useState('');
   const [newValue, setNewValue] = useState('');
   const [newCategory, setNewCategory] = useState('preference');
   const [isRefreshingBrain, setIsRefreshingBrain] = useState(false);
-  const activeTaskRef = useRef(null);
   const userSizedRef = useRef(false);
   const latestTabRef = useRef(activeTab);
   latestTabRef.current = activeTab;
-  const singleTabRef = useRef(null); // tab the single agent is driving, marked as "working" while it runs
-  const messagesEndRef = useRef(null);
+  const messagesRef = useRef(null);
   const inputRef = useRef(null);
+
+  // Load the active group's chat from the backend (once per group). The tab joins its group there, so the agent may
+  // use it. If the backend is down the chat still works, it is just not stored.
+  const loadThread = useCallback(async (gid, tab) => {
+    if (!gid) return null;
+    setThreads((prev) => ({ ...prev, [gid]: { ...(prev[gid] || EMPTY_THREAD), status: 'loading' } }));
+    try {
+      const data = await postJson('/chat/groups/ensure', {
+        group_id: gid, tab_id: tab?.id || null, role: tab?.agentLabel ? 'agent' : 'main',
+      });
+      setThreads((prev) => {
+        const local = prev[gid]?.messages || [];
+        return {
+          ...prev,
+          [gid]: {
+            conversationId: data.conversation_id,
+            // stored turns first; anything sent before the load finished is newer and follows them
+            messages: [...(data.messages || []).map(toUiMessage), ...local.filter((m) => !m.restored)],
+            status: 'ready',
+          },
+        };
+      });
+      return data.conversation_id;
+    } catch {
+      setThreads((prev) => ({ ...prev, [gid]: { ...(prev[gid] || EMPTY_THREAD), status: 'offline' } }));
+      return null;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!groupId) return;
+    const t = threadsRef.current[groupId];
+    if (!t || t.status === 'idle') loadThread(groupId, activeTab);
+  }, [groupId, activeTab?.id, loadThread]);
+
+  // The group's chip in the tab strip shows the chat's first request
+  const firstUserText = messages.find((m) => m.sender === 'user')?.text;
+  useEffect(() => {
+    if (groupId && firstUserText) onGroupTitle?.(groupId, firstUserText.replace(/\s+/g, ' ').slice(0, 40));
+  }, [groupId, firstUserText]);
 
   // Grow the composer with its content, up to the CSS max-height.
   useEffect(() => {
@@ -259,18 +422,20 @@ export default function ChatDrawer({
   const fetchBrainData = async () => {
     setIsRefreshingBrain(true);
     try {
-      const [ovRes, memRes, sklRes, refRes, adpRes] = await Promise.all([
+      const [ovRes, memRes, sklRes, refRes, adpRes, lesRes] = await Promise.all([
         fetch('http://127.0.0.1:8000/agent/memory/overview').then(r => r.ok ? r.json() : null),
         fetch('http://127.0.0.1:8000/agent/user/memory').then(r => r.ok ? r.json() : []),
         fetch('http://127.0.0.1:8000/agent/skills?limit=30').then(r => r.ok ? r.json() : []),
         fetch('http://127.0.0.1:8000/agent/reflections?limit=20').then(r => r.ok ? r.json() : []),
-        fetch('http://127.0.0.1:8000/agent/adapters').then(r => r.ok ? r.json() : [])
+        fetch('http://127.0.0.1:8000/agent/adapters').then(r => r.ok ? r.json() : []),
+        fetch('http://127.0.0.1:8000/agent/lessons').then(r => r.ok ? r.json() : []).catch(() => []),
       ]);
       if (ovRes) setMemoryStats(ovRes.stats);
       if (Array.isArray(memRes)) setUserMemories(memRes);
       if (Array.isArray(sklRes)) setSkills(sklRes);
       if (Array.isArray(refRes)) setReflections(refRes);
       if (Array.isArray(adpRes)) setAdapters(adpRes);
+      if (Array.isArray(lesRes)) setLessons(lesRes);
     } catch (e) {
       console.warn('Could not fetch brain data:', e);
     } finally {
@@ -299,6 +464,15 @@ export default function ChatDrawer({
       setSkills(prev => prev.filter(s => s.id !== id));
     } catch (e) {
       console.warn('Failed to delete skill:', e);
+    }
+  };
+
+  const handleDeleteLesson = async (id) => {
+    try {
+      await fetch(`http://127.0.0.1:8000/agent/lessons/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      setLessons(prev => prev.filter(l => l.id !== id));
+    } catch (e) {
+      console.warn('Failed to delete lesson:', e);
     }
   };
 
@@ -342,7 +516,7 @@ export default function ChatDrawer({
 
   // The Stop button on the page shield asks for the running agent(s) to stop, same as the drawer's Stop.
   const stopRequestRef = useRef(() => {});
-  stopRequestRef.current = () => { if (activeTaskRef.current) (isMultiAgentMode ? stopSwarm : stopSingleAgent)(); };
+  stopRequestRef.current = () => { const gid = groupIdOf(latestTabRef.current); if (runsRef.current[gid]) stopRun(gid); };
   useEffect(() => {
     const onStop = () => stopRequestRef.current();
     window.addEventListener('comex-agent-stop', onStop);
@@ -350,10 +524,13 @@ export default function ChatDrawer({
   }, []);
 
   // While the single agent runs, mirror its current step onto the tab it is driving.
-  const liveStepLabel = messages.find((m) => m.id === activeSingleAgentMessageId)?.statusLabel;
   useEffect(() => {
-    if (activeSingleAgentMessageId && singleTabRef.current) markAgentStep(singleTabRef.current, liveStepLabel);
-  }, [liveStepLabel, activeSingleAgentMessageId]);
+    Object.entries(runsRef.current).forEach(([gid, run]) => {
+      if (run.mode !== 'single' || !run.tabId) return;
+      const label = threads[gid]?.messages.find((m) => m.id === run.messageId)?.statusLabel;
+      if (label && label !== run.lastLabel) { run.lastLabel = label; markAgentStep(run.tabId, label); }
+    });
+  }, [threads]);
 
   // Widen the drawer while the conversation holds a table; back to normal for a new chat.
   // A width the user dragged to always wins.
@@ -397,21 +574,19 @@ export default function ChatDrawer({
     onWidthChange(Math.min(maxDrawerWidth(), Math.max(DRAWER_MIN, width + step)));
   };
 
-  // Auto scroll to bottom of chat
+  // Follow the conversation only when something new is there to read: a new message (the user's send and the
+  // agent's reply card), an agent window joining the run (the card is still being set up), or the final answer.
+  // Step progress rewrites `messages` constantly; scrolling on that dragged the view to the bottom while the
+  // user was reading further up.
+  const lastMessage = messages[messages.length - 1];
+  const answerLength = lastMessage?.sender === 'assistant' ? (lastMessage.text || lastMessage.content || '').length : 0;
+  const runAgentCount = lastMessage?.run?.agents?.length || 0;
+  // Scroll the container to its end rather than scrolling a marker into view: the conversation has bottom padding
+  // so the last lines can rise above the glass composer, and a marker would leave them underneath it.
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [messages, isTyping, activeSingleAgentMessageId]);
-
-  // Keep the working panel's "where" line in sync with the tab the agent is driving.
-  useEffect(() => {
-    if (!activeSingleAgentMessageId || !activeTab) return;
-    const url = activeTab.url || '';
-    if (!/^https?:/i.test(url)) return;
-    let host = url;
-    try { host = new URL(url).hostname.replace(/^www\./, ''); } catch { /* keep raw url */ }
-    const where = activeTab.isLoading ? `Loading ${host}` : (activeTab.title || host);
-    setMessages((prev) => prev.map((msg) => (msg.id === activeSingleAgentMessageId ? { ...msg, where } : msg)));
-  }, [activeTab?.url, activeTab?.title, activeTab?.isLoading, activeSingleAgentMessageId]);
+    const el = messagesRef.current;
+    el?.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+  }, [messages.length, runAgentCount, answerLength, activeDrawerTab]);
 
   // Receive prompts submitted from the Comet-style landing page.
   useEffect(() => {
@@ -427,7 +602,8 @@ export default function ChatDrawer({
   }, [activeTab?.id, activeTab?.url, isMultiAgentMode]);
 
   // Single Agent Direct Automation with Live Streaming Event Stream
-  const executeSingleAgentAction = async (text, taskId, controller, intent, messageId, conversationOptions = {}) => {
+  const executeSingleAgentAction = async (gid, text, taskId, controller, intent, messageId, conversationOptions = {}) => {
+    const setMessages = setMessagesFor(gid);
     try {
       let buffer = '';
       let outcome = { status: 'completed', text: '', durationMs: null, task_outcome: null };
@@ -453,6 +629,7 @@ export default function ChatDrawer({
               // Synchronously update outcome outside React's batched state updater
               if (currentEventType === 'done' || currentEventType === 'completed' || data.type === 'result' || data.type === 'chat' || data.done) {
                 const isFailed = data.stopped ? false : (data.success === false || Boolean(data.error));
+                if (data.agent_tab_ids) { outcome.agentTabIds = data.agent_tab_ids; outcome.resultTabId = data.result_tab_id || null; }
                 const isConv = Boolean(!isFailed && (data.is_conversational || data.type === 'chat'));
                 const errorText = data.error || data.metadata?.error;
                 const rawContent = data.content || data.text || data.result;
@@ -462,6 +639,8 @@ export default function ChatDrawer({
                   : (rawContent || outcome.content || outcome.text || fallbackSuccessText);
 
                 outcome = {
+                  agentTabIds: outcome.agentTabIds,
+                  resultTabId: outcome.resultTabId,
                   status: data.stopped ? 'stopped' : isFailed ? 'failed' : 'completed',
                   text: finalContent,
                   content: finalContent,
@@ -473,14 +652,17 @@ export default function ChatDrawer({
                 };
               }
 
+              if (currentEventType === 'tab_switched' && data.tab_id && runsRef.current[gid]) {
+                const run = runsRef.current[gid];
+                if (run.tabId && run.tabId !== data.tab_id) markAgentTab(run.tabId, 'idle');
+                run.tabId = data.tab_id;
+                markAgentTab(data.tab_id, 'working', 'Working in this tab');
+              }
+
               setMessages((prev) => prev.map((msg) => {
                 if (msg.id !== messageId) return msg;
 
                 const curActivity = [...(msg.activity || [])];
-
-                if (currentEventType === 'perception') {
-                  return { ...msg, where: msg.where || (/^https?:/i.test(activeTab?.url || '') ? activeTab.title : null) };
-                }
 
                 if (currentEventType === 'thinking') {
                   return {
@@ -504,7 +686,7 @@ export default function ChatDrawer({
                     taskId: data.agent_id, description: data.description, status: 'running', startedAt: Date.now(),
                   };
                   let next = { ...base, tabId: data.tab_id || base.tabId };
-                  if (currentEventType === 'helper_progress') { next.currentStep = data.label; markAgentStep(data.tab_id || base.tabId, data.label); }
+                  if (currentEventType === 'helper_progress') { next.currentStep = data.label; next.stepCount = (next.stepCount || 0) + 1; markAgentStep(data.tab_id || base.tabId, data.label); }
                   if (currentEventType === 'helper_finished') {
                     next = { ...next, status: data.status, endedAt: Date.now(), currentStep: null,
                       error: data.status === 'completed' ? null : data.error };
@@ -560,6 +742,7 @@ export default function ChatDrawer({
                       : (outcome.fast_path ? 'Used a saved shortcut' : (isConv ? '' : 'Done')));
                   return {
                     ...msg,
+                    helpers: settleAgents(msg.helpers),
                     text: finalContent,
                     content: finalContent,
                     status: outcome.status,
@@ -590,6 +773,8 @@ export default function ChatDrawer({
               tabId: 'active_tab',
               url: activeTab?.url || '',
               conversation_id: conversationOptions?.conversation_id,
+              group_id: conversationOptions?.group_id,
+              ui_tab_id: conversationOptions?.ui_tab_id,
               messages: conversationOptions?.messages,
               task_context: conversationOptions?.task_context,
               ...(intent ? { intent } : {})
@@ -619,6 +804,8 @@ export default function ChatDrawer({
           tabId: 'active_tab',
           url: activeTab?.url || '',
           conversation_id: conversationOptions?.conversation_id,
+          group_id: conversationOptions?.group_id,
+          ui_tab_id: conversationOptions?.ui_tab_id,
           messages: conversationOptions?.messages,
           task_context: conversationOptions?.task_context,
           ...(intent ? { intent } : {})
@@ -645,9 +832,12 @@ export default function ChatDrawer({
     }
   };
 
-  const stopSingleAgent = async () => {
-    const active = activeTaskRef.current;
+  const stopRun = (gid) => (runsRef.current[gid]?.mode === 'multi' ? stopSwarm(gid) : stopSingleAgent(gid));
+
+  const stopSingleAgent = async (gid) => {
+    const active = runsRef.current[gid];
     if (!active || active.stopping) return;
+    const setMessages = setMessagesFor(gid);
 
     active.stopping = true;
     setMessages((prev) => prev.map((message) => message.id === active.messageId ? {
@@ -682,8 +872,8 @@ export default function ChatDrawer({
     }
   };
 
-  const stopSwarm = async () => {
-    const active = activeTaskRef.current;
+  const stopSwarm = async (gid) => {
+    const active = runsRef.current[gid];
     if (!active || active.stopping) return;
 
     active.stopping = true;
@@ -695,9 +885,18 @@ export default function ChatDrawer({
     }
   };
 
-  const runMultiAgent = async (text) => {
+  // After a run: close the agent tabs that are no longer needed and show the one the answer points at.
+  // Tabs stay open when the run failed or was stopped, so their pages can still be looked at.
+  const tidyAgentTabs = (agentTabIds, resultTabId) => {
+    if (!agentTabIds?.length && !resultTabId) return;
+    setTimeout(() => onCloseTabs?.(agentTabIds || [], resultTabId || null), 1400);
+  };
+
+  const runMultiAgent = async (gid, text, conversation) => {
+    const setMessages = setMessagesFor(gid);
     const controller = new AbortController();
-    activeTaskRef.current = { controller, runId: null, stopping: false };
+    let finalState = 'done';
+    beginRun(gid, { mode: 'multi', controller, runId: null, stopping: false });
     const messageId = `a_run_${Date.now()}`;
     setMessages((prev) => [...prev, {
       id: messageId,
@@ -712,10 +911,16 @@ export default function ChatDrawer({
     const updateRun = (fn) => updateMessage((m) => ({ ...m, run: fn(m.run) }));
 
     const tabByTask = {};
+    const liveAgentTabs = new Set(); // worker tabs currently lit; cleared as each worker ends
+    const endAgentTab = (tabId, status) => {
+      if (!tabId || !liveAgentTabs.delete(tabId)) return;
+      markAgentTab(tabId, status);
+      setTimeout(() => markAgentTab(tabId, 'idle'), 3200);
+    };
     const handleTaskUpdate = (ev) => {
       switch (ev.eventType) {
         case 'run_started':
-          if (activeTaskRef.current) activeTaskRef.current.runId = ev.run_id;
+          if (runsRef.current[gid]) runsRef.current[gid].runId = ev.run_id;
           updateRun((run) => ({
             ...run,
             phase: 'working',
@@ -723,7 +928,11 @@ export default function ChatDrawer({
           }));
           return;
         case 'task_started':
-          if (ev.tab_id) tabByTask[ev.task_id] = ev.tab_id;
+          if (ev.tab_id) {
+            tabByTask[ev.task_id] = ev.tab_id;
+            liveAgentTabs.add(ev.tab_id);
+            markAgentTab(ev.tab_id, 'working', ev.description);
+          }
           updateRun((run) => {
             const started = { taskId: ev.task_id, description: ev.description, status: 'running', tabId: ev.tab_id, startedAt: Date.now() };
             const exists = run.agents.some((a) => a.taskId === ev.task_id);
@@ -738,7 +947,7 @@ export default function ChatDrawer({
           markAgentStep(tabByTask[ev.task_id], ev.label);
           updateRun((run) => ({
             ...run,
-            agents: run.agents.map((a) => (a.taskId === ev.task_id ? { ...a, currentStep: ev.label } : a)),
+            agents: run.agents.map((a) => (a.taskId === ev.task_id ? { ...a, currentStep: ev.label, stepCount: (a.stepCount || 0) + 1 } : a)),
           }));
           return;
         case 'synthesis_started':
@@ -755,6 +964,7 @@ export default function ChatDrawer({
         default: {
           const status = ev.eventType?.startsWith('task_') ? ev.eventType.slice(5) : null;
           if (status && TERMINAL_STATUSES.has(status)) {
+            endAgentTab(tabByTask[ev.task_id], ['completed', 'cancelled', 'blocked'].includes(status) ? status : 'failed');
             updateRun((run) => ({
               ...run,
               agents: run.agents.map((a) => (a.taskId === ev.task_id
@@ -769,15 +979,19 @@ export default function ChatDrawer({
     const expireApproval = (m) => (m.approval?.state === 'pending' ? { ...m.approval, state: 'expired' } : m.approval);
 
     try {
-      const result = await runSwarm(text, { signal: controller.signal, onTaskUpdate: handleTaskUpdate });
+      const result = await runSwarm(text, { signal: controller.signal, onTaskUpdate: handleTaskUpdate, conversation });
+      [...liveAgentTabs].forEach((tabId) => endAgentTab(tabId, 'completed')); // any worker that never reported an end
       updateMessage((m) => ({
         ...m,
         text: result.finalAnswer,
         approval: expireApproval(m),
-        run: { ...m.run, phase: 'done', endedAt: Date.now() },
+        run: { ...m.run, phase: 'done', endedAt: Date.now(), agents: settleAgents(m.run.agents, 'completed') },
       }));
+      tidyAgentTabs(result.agentTabIds, result.resultTabId);
     } catch (err) {
-      const stopped = err.name === 'AbortError' || activeTaskRef.current?.stopping;
+      const stopped = err.name === 'AbortError' || runsRef.current[gid]?.stopping;
+      finalState = stopped ? 'stopped' : 'failed';
+      [...liveAgentTabs].forEach((tabId) => endAgentTab(tabId, stopped ? 'cancelled' : 'failed'));
       updateMessage((m) => ({
         ...m,
         text: stopped
@@ -789,17 +1003,22 @@ export default function ChatDrawer({
           ...m.run,
           phase: stopped ? 'stopped' : 'failed',
           endedAt: Date.now(),
-          agents: m.run.agents.map((a) => (a.status === 'running' || a.status === 'queued' ? { ...a, status: 'cancelled', endedAt: Date.now() } : a)),
+          agents: settleAgents(m.run.agents),
         },
       }));
     } finally {
-      activeTaskRef.current = null;
-      setIsTyping(false);
+      endRun(gid, finalState);
     }
   };
 
-  const runSingleAgent = async (text, intent) => {
+  const runSingleAgent = async (gid, text, intent, conversation) => {
+    const setMessages = setMessagesFor(gid);
     const messageId = `a_${Date.now()}`;
+    const taskId = conversation?.taskId || `task-${Date.now()}`;
+    const controller = new AbortController();
+    let finalState = 'done';
+    // Mark the tab the agent will drive (the active one) so it is visible in the tab strip and the page.
+    beginRun(gid, { mode: 'single', taskId, controller, messageId, tabId: latestTabRef.current?.id || null, stopping: false });
     setMessages((prev) => [...prev, {
       id: messageId,
       sender: 'assistant',
@@ -810,23 +1029,15 @@ export default function ChatDrawer({
       startedAt: Date.now(),
       timestamp: nowTime()
     }]);
-    setActiveSingleAgentMessageId(messageId);
-
-    // Mark the tab the agent will drive (the active one) so it is visible in the tab strip and the page.
-    singleTabRef.current = latestTabRef.current?.id || null;
-    markAgentTab(singleTabRef.current, 'working', 'Reading your request');
+    markAgentTab(runsRef.current[gid]?.tabId, 'working', 'Reading your request');
     const endSingleTab = (status) => {
-      const tabId = singleTabRef.current;
-      singleTabRef.current = null;
+      const tabId = runsRef.current[gid]?.tabId;
       markAgentTab(tabId, status);
       // Your own tab goes back to normal a few seconds after the result is shown.
       if (tabId) setTimeout(() => markAgentTab(tabId, 'idle'), 3200);
     };
 
     try {
-      const taskId = `task-${Date.now()}`;
-      const controller = new AbortController();
-      activeTaskRef.current = { taskId, controller, messageId };
 
       const historyMessages = messages
         .filter(m => (m.sender === 'user' || m.sender === 'assistant') && (m.text || m.content) && m.status !== 'working')
@@ -845,13 +1056,15 @@ export default function ChatDrawer({
         }
       }
 
-      const outcome = await executeSingleAgentAction(text, taskId, controller, intent, messageId, {
-        conversation_id: conversationId,
+      const outcome = await executeSingleAgentAction(gid, text, taskId, controller, intent, messageId, {
+        ...conversation,
         messages: historyMessages,
         task_context: lastTaskContext,
       });
-      const active = activeTaskRef.current;
+      if (outcome.status === 'completed') tidyAgentTabs(outcome.agentTabIds, outcome.resultTabId);
+      const active = runsRef.current[gid];
       const terminalStatus = active?.stopping || outcome.status === 'stopped' ? 'stopped' : outcome.status;
+      finalState = terminalStatus === 'completed' ? 'done' : terminalStatus === 'stopped' ? 'stopped' : 'failed';
       const isConv = Boolean(outcome.is_conversational);
       const defaultFallback = terminalStatus === 'failed'
         ? 'The agent could not complete the task.'
@@ -863,6 +1076,7 @@ export default function ChatDrawer({
       const isFastPath = Boolean(outcome.fast_path);
       setMessages((prev) => prev.map((message) => message.id === messageId ? {
         ...message,
+        helpers: settleAgents(message.helpers),
         text: cleanText,
         content: cleanText,
         status: terminalStatus,
@@ -877,11 +1091,13 @@ export default function ChatDrawer({
         isStreaming: false,
       } : message));
     } catch (err) {
-      const active = activeTaskRef.current;
+      const active = runsRef.current[gid];
       const stopped = active?.stopping || err.name === 'AbortError';
+      finalState = stopped ? 'stopped' : 'failed';
       endSingleTab(stopped ? 'cancelled' : 'failed');
       setMessages((prev) => prev.map((message) => message.id === messageId ? {
         ...message,
+        helpers: settleAgents(message.helpers),
         text: stopped ? 'Stopped.' : err.message || 'The agent could not complete the task.',
         status: stopped ? 'stopped' : 'failed',
         statusLabel: stopped ? 'Stopped' : "Couldn't finish",
@@ -889,24 +1105,29 @@ export default function ChatDrawer({
         completed: true,
       } : message));
     } finally {
-      setIsTyping(false);
-      setActiveSingleAgentMessageId(null);
-      activeTaskRef.current = null;
+      endRun(gid, finalState);
     }
   };
 
   const handleSend = async (textToSend = input, intent = undefined, mode = undefined) => {
     const text = textToSend.trim();
-    if (!text || isTyping) return;
+    if (!text || !groupId || runsRef.current[groupId]) return;
 
-    setMessages((prev) => [...prev, { id: `u_${Date.now()}`, sender: 'user', text, timestamp: nowTime() }]);
+    const gid = groupId;
+    const tab = latestTabRef.current;
+    runsRef.current[gid] = { mode: 'pending' }; // claimed at once, so a double send cannot start two runs here
+    setMessagesFor(gid)((prev) => [...prev, { id: `u_${Date.now()}`, sender: 'user', text, timestamp: nowTime() }]);
     if (textToSend === input) setInput('');
-    setIsTyping(true);
+
+    // The turn is stored in the group's conversation; if it was never loaded (backend was down), try once more now.
+    let cid = threadsRef.current[gid]?.conversationId;
+    if (!cid) cid = await loadThread(gid, tab);
+    const conversation = { conversation_id: cid || undefined, group_id: gid, ui_tab_id: tab?.id, taskId: `task-${Date.now()}` };
 
     if (mode ? mode === 'multi' : isMultiAgentMode) {
-      await runMultiAgent(text);
+      await runMultiAgent(gid, text, conversation);
     } else {
-      await runSingleAgent(text, intent);
+      await runSingleAgent(gid, text, intent, conversation);
     }
   };
 
@@ -923,18 +1144,61 @@ export default function ChatDrawer({
     setTimeout(() => setCopiedId(null), 2000);
   };
 
-  const handleNewChat = () => {
-    if (isTyping) return;
-    setConversationId('conv_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8));
-    setMessages([]);
+  const handleNewChat = async () => {
+    if (isTyping || !groupId) return;
+    const gid = groupId;
+    setThreads((prev) => ({ ...prev, [gid]: { conversationId: null, messages: [], status: 'loading' } }));
     setExpandedActivity({});
     userSizedRef.current = false;
     inputRef.current?.focus();
+    try {
+      const data = await postJson('/chat/groups/new', { group_id: gid });
+      setThreads((prev) => ({ ...prev, [gid]: { ...(prev[gid] || EMPTY_THREAD), conversationId: data.conversation_id, status: 'ready' } }));
+    } catch {
+      setThreads((prev) => ({ ...prev, [gid]: { ...(prev[gid] || EMPTY_THREAD), status: 'offline' } }));
+    }
+  };
+
+  // Earlier conversations, to reopen one in this tab
+  const openHistory = async () => {
+    setActiveDrawerTab('history');
+    setHistoryList(null);
+    try {
+      const r = await fetch(`${AGENT_SERVICE}/chat/conversations?limit=30`);
+      setHistoryList(r.ok ? await r.json() : []);
+    } catch {
+      setHistoryList([]);
+    }
+  };
+
+  const reopenConversation = async (cid) => {
+    if (isTyping || !groupId) return;
+    const gid = groupId;
+    try {
+      const data = await postJson('/chat/groups/attach', { group_id: gid, conversation_id: cid });
+      setThreads((prev) => ({ ...prev, [gid]: { conversationId: data.conversation_id, messages: (data.messages || []).map(toUiMessage), status: 'ready' } }));
+      setExpandedActivity({});
+      setActiveDrawerTab('chat');
+    } catch (e) {
+      console.warn('Could not reopen the conversation:', e);
+    }
+  };
+
+  // Links in the chat open in a new tab of this chat's group
+  const handleMessagesClick = (e) => {
+    const a = e.target.closest?.('a[href]');
+    if (!a) return;
+    const href = a.getAttribute('href') || '';
+    if (!/^https?:\/\//i.test(href)) return;
+    e.preventDefault();
+    onOpenLink?.(href, groupId);
   };
 
   if (!isOpen) return null;
 
   const tabTitle = activeTab?.url && !activeTab.url.startsWith('comex://') ? activeTab.title : null;
+  const groupTabCount = tabs.filter((t) => groupIdOf(t) === groupId).length;
+  const otherRunCount = Object.keys(runs).filter((g) => g !== groupId).length;
 
   const latestAssistantId = [...messages].reverse().find((m) => m.sender === 'assistant')?.id;
 
@@ -956,26 +1220,10 @@ export default function ChatDrawer({
   );
 
   const renderSingleAgentWorking = (msg) => (
-    <div className="agent-working-panel">
-      <div className="run-progress" aria-hidden="true" />
-      <div className="agent-working-status" role="status" aria-live="polite">
-        <Loader2 size={14} className="status-icon status-running animate-spin" />
-        <span className="agent-working-label" key={msg.statusLabel}>{msg.statusLabel || 'Reading your request'}</span>
-        <ElapsedTime since={msg.startedAt} />
-      </div>
-      {msg.where && (
-        <div className="agent-working-context" title={msg.where}>{msg.where}</div>
-      )}
-      {msg.activity?.length > 0 && (
-        <ol className="agent-steps">
-          {msg.activity.map((stepItem, idx) => (
-            <li key={stepItem.id || idx} className={`agent-step step-${stepItem.status || 'done'}`}>
-              <StatusIcon status={stepItem.status === 'running' ? 'running' : stepItem.status === 'failed' ? 'failed' : 'completed'} />
-              <span className="agent-step-label">{stepItem.label || stepItem.message}</span>
-            </li>
-          ))}
-        </ol>
-      )}
+    <div className="live-row" role="status" aria-live="polite">
+      <OrbitMark />
+      <ShimmerLabel className="live-label" text={msg.statusLabel || 'Reading your request'} />
+      <ElapsedTime since={msg.startedAt} />
     </div>
   );
 
@@ -998,10 +1246,9 @@ export default function ChatDrawer({
         {open && (
           <ol className="agent-steps agent-steps-history">
             {steps.map((stepItem, idx) => (
-              <li key={stepItem.id || idx} className={`agent-step step-${stepItem.status || 'done'}`}>
-                <StatusIcon status={stepItem.status === 'failed' ? 'failed' : 'completed'} />
+              <li key={stepItem.id || idx} className="agent-step" title={stepItem.tool || undefined}>
                 <span className="agent-step-label">{stepItem.label || stepItem.message}</span>
-                {stepItem.tool && <span className="agent-step-tool">{stepItem.tool}</span>}
+                {stepItem.status === 'failed' && <span className="agent-step-note">didn’t work</span>}
               </li>
             ))}
           </ol>
@@ -1046,13 +1293,13 @@ export default function ChatDrawer({
 
     const isWorking = msg.status === 'working';
     return (
-      <article key={msg.id} className={`msg msg-assistant ${msg.status === 'failed' || msg.failed ? 'msg-failed' : ''}`}>
-        {msg.kind === 'run' && <RunPanel run={msg.run} onOpenTab={onSelectTab} />}
-        {msg.helpers?.length > 0 && <RunPanel run={helperRun(msg.helpers)} onOpenTab={onSelectTab} />}
+      <article key={msg.id} className={`msg msg-assistant ${msg.status === 'failed' || msg.failed ? 'msg-failed' : ''} ${isWorking ? 'msg-working' : ''}`}>
+        {msg.kind === 'run' && <RunPanel run={msg.run} onOpenTab={onSelectTab} animation={swarmAnimation} />}
+        {msg.helpers?.length > 0 && <RunPanel run={helperRun(msg.helpers)} onOpenTab={onSelectTab} animation={swarmAnimation} />}
         {isWorking ? renderSingleAgentWorking(msg) : renderStepsToggle(msg)}
         {(msg.text || msg.content) && (
           <div className="msg-body">
-            <MarkdownRenderer content={msg.text || msg.content} animate={msg.id === latestAssistantId} />
+            <MarkdownRenderer content={msg.text || msg.content} animate={msg.id === latestAssistantId && !msg.restored} />
           </div>
         )}
         {renderApproval(msg)}
@@ -1077,16 +1324,18 @@ export default function ChatDrawer({
         onKeyDown={nudgeWidth}
       />
       <header className="drawer-header">
-        {activeDrawerTab === 'brain' ? (
+        {activeDrawerTab !== 'chat' ? (
           <>
             <button type="button" className="icon-btn" onClick={() => setActiveDrawerTab('chat')} aria-label="Back to chat" title="Back to chat">
               <ArrowLeft size={16} />
             </button>
-            <h2 className="drawer-title">Memory</h2>
+            <h2 className="drawer-title">{activeDrawerTab === 'history' ? 'Chats' : 'Memory'}</h2>
             <div className="drawer-actions">
-              <button type="button" className="icon-btn" onClick={fetchBrainData} aria-label="Refresh memory" title="Refresh">
-                <RefreshCw size={15} className={isRefreshingBrain ? 'animate-spin' : ''} />
-              </button>
+              {activeDrawerTab === 'brain' && (
+                <button type="button" className="icon-btn" onClick={fetchBrainData} aria-label="Refresh memory" title="Refresh">
+                  <RefreshCw size={15} className={isRefreshingBrain ? 'animate-spin' : ''} />
+                </button>
+              )}
               <button type="button" className="icon-btn" onClick={onClose} aria-label="Close assistant" title="Close (⌘J)">
                 <X size={16} />
               </button>
@@ -1094,8 +1343,22 @@ export default function ChatDrawer({
           </>
         ) : (
           <>
-            <h2 className="drawer-title">Assistant</h2>
+            <div className="drawer-heading">
+              <span className={`drawer-mark${isTyping ? ' is-working' : ''}`} aria-hidden="true" />
+              <div className="drawer-heading-text">
+                <h2 className="drawer-title">Comex</h2>
+                <span className="drawer-context" title={tabTitle || ''}>
+                  {isTyping ? (runs[groupId]?.mode === 'multi' ? 'Agents are working' : 'Working in this tab')
+                    : otherRunCount > 0 ? `${otherRunCount} ${otherRunCount === 1 ? 'task is' : 'tasks are'} running in other tabs`
+                    : groupTabCount > 1 ? `${groupTabCount} tabs share this chat`
+                    : isMultiAgentMode ? 'Agents open their own tabs' : tabTitle ? `In ${tabTitle}` : 'Ready'}
+                </span>
+              </div>
+            </div>
             <div className="drawer-actions">
+              <button type="button" className="icon-btn" onClick={openHistory} aria-label="Earlier chats" title="Earlier chats">
+                <History size={15} />
+              </button>
               <button type="button" className="icon-btn" onClick={() => setActiveDrawerTab('brain')} aria-label="Memory" title="Memory">
                 <Brain size={15} />
               </button>
@@ -1112,40 +1375,10 @@ export default function ChatDrawer({
 
       {activeDrawerTab === 'chat' ? (
         <>
-          <div className="drawer-modebar">
-            <div className="mode-switch" role="radiogroup" aria-label="Agent mode" style={{ '--idx': isMultiAgentMode ? 1 : 0 }}>
-              <span className="mode-thumb" aria-hidden="true" />
-              <button
-                type="button"
-                role="radio"
-                aria-checked={!isMultiAgentMode}
-                className={`mode-option ${!isMultiAgentMode ? 'selected' : ''}`}
-                onClick={() => setIsMultiAgentMode(false)}
-                disabled={isTyping}
-              >
-                <User size={13} /> Single agent
-              </button>
-              <button
-                type="button"
-                role="radio"
-                aria-checked={isMultiAgentMode}
-                className={`mode-option ${isMultiAgentMode ? 'selected' : ''}`}
-                onClick={() => setIsMultiAgentMode(true)}
-                disabled={isTyping}
-              >
-                <Users size={13} /> Multi-agent
-              </button>
-            </div>
-            <span className="drawer-context" title={tabTitle || ''}>
-              {isMultiAgentMode ? 'Agents open their own tabs' : tabTitle ? `In: ${tabTitle}` : 'New tab'}
-            </span>
-          </div>
-
-          <div className="chat-messages">
+          <div className="chat-messages" ref={messagesRef} onClick={handleMessagesClick}>
             {messages.length === 0
               ? <EmptyState isMultiAgentMode={isMultiAgentMode} onPick={(text) => handleSend(text)} />
               : messages.map(renderMessage)}
-            <div ref={messagesEndRef} />
           </div>
 
           <form
@@ -1165,18 +1398,67 @@ export default function ChatDrawer({
               onKeyDown={handleComposerKeyDown}
               aria-label="Message"
             />
-            <button
-              type={isTyping ? 'button' : 'submit'}
-              className={`composer-send ${isTyping ? 'is-stop' : ''}`}
-              disabled={isTyping ? Boolean(activeTaskRef.current?.stopping) : !input.trim()}
-              onClick={isTyping ? (isMultiAgentMode ? stopSwarm : stopSingleAgent) : undefined}
-              aria-label={isTyping ? 'Stop' : 'Send'}
-              title={isTyping ? 'Stop' : 'Send (Enter)'}
-            >
-              {isTyping ? <Square size={11} fill="currentColor" /> : <ArrowUp size={16} />}
-            </button>
+            <div className="composer-row">
+              <div className="mode-switch" role="radiogroup" aria-label="Agent mode" style={{ '--idx': isMultiAgentMode ? 1 : 0 }}>
+                <span className="mode-thumb" aria-hidden="true" />
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={!isMultiAgentMode}
+                  className={`mode-option ${!isMultiAgentMode ? 'selected' : ''}`}
+                  onClick={() => setIsMultiAgentMode(false)}
+                  disabled={isTyping}
+                >
+                  <User size={13} /> Single agent
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={isMultiAgentMode}
+                  className={`mode-option ${isMultiAgentMode ? 'selected' : ''}`}
+                  onClick={() => setIsMultiAgentMode(true)}
+                  disabled={isTyping}
+                >
+                  <Users size={13} /> Multi-agent
+                </button>
+              </div>
+              <button
+                type={isTyping ? 'button' : 'submit'}
+                className={`composer-send ${isTyping ? 'is-stop' : ''}`}
+                disabled={isTyping ? Boolean(runsRef.current[groupId]?.stopping) : !input.trim()}
+                onClick={isTyping ? () => stopRun(groupId) : undefined}
+                aria-label={isTyping ? 'Stop' : 'Send'}
+                title={isTyping ? 'Stop' : 'Send (Enter)'}
+              >
+                {isTyping ? <Square size={11} fill="currentColor" /> : <ArrowUp size={16} />}
+              </button>
+            </div>
           </form>
         </>
+      ) : activeDrawerTab === 'history' ? (
+        <div className="chat-history">
+          {historyList === null ? (
+            <p className="brain-empty">Loading earlier chats…</p>
+          ) : historyList.length === 0 ? (
+            <p className="brain-empty">No earlier chats yet. Chats are saved as you use them, and stay after you restart Comex.</p>
+          ) : (
+            <ul className="chat-history-list">
+              {historyList.map((c) => (
+                <li key={c.id}>
+                  <button type="button" className={`chat-history-item${c.id === conversationId ? ' current' : ''}`}
+                    onClick={() => reopenConversation(c.id)} disabled={isTyping || c.id === conversationId}>
+                    <span className="chat-history-title">{c.title || 'Untitled chat'}</span>
+                    <span className="chat-history-meta">
+                      {c.message_count} {c.message_count === 1 ? 'message' : 'messages'} · {new Date(c.updated_at * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                      {c.id === conversationId ? ' · open here' : c.status === 'open' ? ' · open in another tab' : ''}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <p className="chat-history-note">Opening a chat here continues it in this tab.</p>
+        </div>
       ) : (
         <div className="brain-inspector">
           {memoryStats && (
@@ -1191,9 +1473,11 @@ export default function ChatDrawer({
           <div className="brain-nav-tabs" role="tablist" aria-label="Memory sections">
             {[
               ['user_memory', `Facts (${userMemories.length})`],
+              ['lessons', `Lessons (${lessons.length})`],
               ['adapters', `Adapters (${adapters.length})`],
               ['skills', `Skills (${skills.length})`],
               ['reflections', `Reflections (${reflections.length})`],
+              ['settings', 'Settings'],
             ].map(([key, label]) => (
               <button
                 key={key}
@@ -1293,6 +1577,55 @@ export default function ChatDrawer({
                   </div>
                 ))}
               </div>
+            )}
+
+            {brainSection === 'lessons' && (
+              <div className="brain-items-list">
+                {lessons.length === 0 ? (
+                  <p className="brain-empty">No lessons yet. After a difficult task (failed steps, many steps, or several sites) Comex writes down what got it past the obstacle on that site, and offers it the next time it works there.</p>
+                ) : lessons.map(l => (
+                  <div key={l.id} className={`brain-card${l.status === 'demoted' ? ' card-dim' : ''}`}>
+                    <div className="card-header">
+                      <span className="card-badge">{l.domain}</span>
+                      <span className="card-key">{l.obstacle}</span>
+                      <button type="button" className="icon-btn icon-btn-sm" onClick={() => handleDeleteLesson(l.id)} aria-label="Delete lesson">
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                    <p className="card-text"><strong>What worked:</strong> {l.approach}</p>
+                    {l.avoid && <p className="card-text"><strong>Avoid:</strong> {l.avoid}</p>}
+                    <div className="card-metrics">
+                      <span>{l.uses ? `Helped ${l.successes} of ${l.uses} later runs` : 'Not used yet'}</span>
+                      {l.status !== 'active' && <span>{l.status === 'demoted' ? 'No longer offered (kept failing)' : 'On probation'}</span>}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {brainSection === 'settings' && (
+              <section className="setting-group" aria-labelledby="setting-swarm-title">
+                <h3 className="setting-title" id="setting-swarm-title">Multi-agent animation</h3>
+                <p className="setting-hint">How a multi-agent run shows its progress while it works.</p>
+                <div className="setting-choices" role="radiogroup" aria-labelledby="setting-swarm-title">
+                  {SWARM_ANIMATIONS.map(({ key, label, hint }) => (
+                    <button
+                      key={key}
+                      type="button"
+                      role="radio"
+                      aria-checked={swarmAnimation === key}
+                      className={`setting-choice${swarmAnimation === key ? ' selected' : ''}`}
+                      onClick={() => chooseSwarmAnimation(key)}
+                    >
+                      <span className="setting-preview" aria-hidden="true">
+                        {key === 'orbit' ? <SwarmOrbit agents={DEMO_AGENTS} phase="working" /> : <SwarmStage agents={DEMO_AGENTS} phase="working" />}
+                      </span>
+                      <span className="setting-choice-label">{label}</span>
+                      <span className="setting-choice-hint">{hint}</span>
+                    </button>
+                  ))}
+                </div>
+              </section>
             )}
 
             {brainSection === 'adapters' && (
