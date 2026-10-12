@@ -10,7 +10,8 @@
     "lint": "oxlint",
     "preview": "vite preview",
     "electron:dev": "concurrently \"vite --port 5173 --strictPort\" \"wait-on tcp:5173 && electron .\"",
-    "electron:build": "vite build && electron-builder"
+    "electron:build": "vite build && electron-builder",
+    "test:electron": "node --test electron/*.test.mjs"
   },
   "dependencies": {
     "gsap": "^3.15.0",
