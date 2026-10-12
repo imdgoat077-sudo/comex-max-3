@@ -127,8 +127,14 @@ class ChatStore:
                              (group_id, now, now))
             row = self._db.execute("SELECT conversation_id FROM groups WHERE id = ?", (group_id,)).fetchone()
             cid = row["conversation_id"]
-            if not cid or not self._db.execute("SELECT 1 FROM conversations WHERE id = ?", (cid,)).fetchone():
+            conv = self._db.execute("SELECT status FROM conversations WHERE id = ?", (cid,)).fetchone() if cid else None
+            if conv is None:
                 cid = self._create_conversation_locked(group_id)
+            elif conv["status"] != "open":
+                # The group came back (its closing was undone, or it was restored): its chat continues. It is compacted
+                # again when it closes next time; the summary has a fixed id, so that replaces the earlier one.
+                self._db.execute("UPDATE conversations SET status = 'open', closed_at = NULL, compaction_status = 'none', "
+                                 "updated_at = ? WHERE id = ?", (now, cid))
             if tab_id:
                 self._join_locked(group_id, tab_id, role, None, None)
         return {"group_id": group_id, "conversation_id": cid}
@@ -244,6 +250,21 @@ class ChatStore:
                 self._close_conversation_locked(g["conversation_id"])
                 return g["conversation_id"]
         return None
+
+    def close_group(self, group_id: str) -> Optional[str]:
+        """
+        The whole group was closed: all its tabs leave it and its conversation is closed (kept, shown in History and
+        compacted). Returns the closed conversation id, if the group had an open one.
+        """
+        with self._lock:
+            now = time.time()
+            self._db.execute("UPDATE group_tabs SET removed_at = ? WHERE group_id = ? AND removed_at IS NULL", (now, group_id))
+            g = self._db.execute("SELECT conversation_id FROM groups WHERE id = ?", (group_id,)).fetchone()
+            if not g or not g["conversation_id"]:
+                return None
+            open_ = self._db.execute("SELECT 1 FROM conversations WHERE id = ? AND status = 'open'", (g["conversation_id"],)).fetchone()
+            self._close_conversation_locked(g["conversation_id"])
+            return g["conversation_id"] if open_ else None
 
     # ── messages ────────────────────────────────────────────────────────────────────────────────
 

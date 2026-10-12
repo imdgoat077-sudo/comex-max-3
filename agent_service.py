@@ -601,6 +601,27 @@ class ChatGroupRequest(BaseModel):
     conversation_id: str | None = None
 
 active_tasks: dict[str, asyncio.Task] = {}
+# taskId -> the tab group and tabs a single-agent task works for, so closing a tab or a group stops exactly its agents
+active_task_scope: dict[str, dict] = {}
+
+
+def _register_task_scope(request) -> None:
+    active_task_scope[request.taskId] = {
+        "group_id": getattr(request, "group_id", None),
+        "tab_ids": {t for t in (getattr(request, "ui_tab_id", None), getattr(request, "tabId", None)) if t and t != "active_tab"},
+    }
+
+
+def _stop_single_agents(group_id: Optional[str] = None, tab_id: Optional[str] = None) -> list:
+    """Cancel the running single-agent tasks of a group, or of one tab. Returns their task ids."""
+    stopped = []
+    for task_id, scope in list(active_task_scope.items()):
+        if (group_id and scope.get("group_id") == group_id) or (tab_id and tab_id in scope.get("tab_ids", ())):
+            task = active_tasks.get(task_id)
+            if task is not None and not task.done():
+                task.cancel()
+                stopped.append(task_id)
+    return stopped
 
 import websockets
 import time
@@ -3069,6 +3090,36 @@ async def chat_tab_closed(tab_id: str):
     return {"closed_conversation_id": closed}
 
 
+@app.post("/agent/tabs/{tab_id}/stop")
+async def stop_tab_agents(tab_id: str, raw_req: Request):
+    """A tab was closed: stop the agent working in it (a worker, or a single agent), nothing else. App only."""
+    if not _is_trusted_request(request=raw_req):
+        raise HTTPException(status_code=403, detail="trusted application authority required")
+    if not _chat_id_ok(tab_id):
+        raise HTTPException(status_code=400, detail="invalid tab id")
+    workers = _orchestrator_instance.cancel_tab(tab_id) if _orchestrator_instance is not None else []
+    return {"stopped_workers": workers, "stopped_tasks": _stop_single_agents(tab_id=tab_id)}
+
+
+@app.post("/chat/groups/{group_id}/close")
+async def close_chat_group(group_id: str, raw_req: Request):
+    """
+    A tab group was closed: stop all its runs (workers and single agents), take its tabs out of it and close its
+    conversation, which stays in History. Other groups are untouched. App only.
+    """
+    from services.chat_store import get_chat_store
+    if not _is_trusted_request(request=raw_req):
+        raise HTTPException(status_code=403, detail="trusted application authority required")
+    if not _chat_id_ok(group_id):
+        raise HTTPException(status_code=400, detail="invalid group id")
+    runs = _orchestrator_instance.cancel_group(group_id) if _orchestrator_instance is not None else []
+    tasks = _stop_single_agents(group_id=group_id)
+    closed = get_chat_store().close_group(group_id)
+    if closed:
+        _compactor.kick()
+    return {"stopped_runs": runs, "stopped_tasks": tasks, "closed_conversation_id": closed}
+
+
 @app.get("/chat/conversations")
 async def chat_list_conversations(limit: int = 20):
     from services.chat_store import get_chat_store
@@ -3190,6 +3241,7 @@ async def run_agent(request: AgentRequest, raw_req: Request = None):
             **loop_kwargs
         ))
         active_tasks[request.taskId] = agent_task
+        _register_task_scope(request)
 
         loop_res = await agent_task
         result_text = str(loop_res)
@@ -3220,6 +3272,7 @@ async def run_agent(request: AgentRequest, raw_req: Request = None):
         return AgentResponse(success=False, error=str(e), durationMs=elapsed_ms, metadata={})
     finally:
         active_tasks.pop(request.taskId, None)
+        active_task_scope.pop(request.taskId, None)
         if request.workerId:
             try:
                 from nervous.cdp_session import cleanup_worker_sessions
@@ -3425,6 +3478,7 @@ async def run_agent_stream(request: AgentRequest, raw_req: Request = None):
         finally:
             await queue.put(None)
             active_tasks.pop(request.taskId, None)
+            active_task_scope.pop(request.taskId, None)
             if request.workerId:
                 try:
                     from nervous.cdp_session import cleanup_worker_sessions
@@ -3440,6 +3494,7 @@ async def run_agent_stream(request: AgentRequest, raw_req: Request = None):
 
     task_coro = asyncio.create_task(runner())
     active_tasks[request.taskId] = task_coro
+    _register_task_scope(request)
 
     async def sse_generator():
         import json

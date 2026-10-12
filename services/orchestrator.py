@@ -101,6 +101,8 @@ class OrchestratorTask:
     task_fn: Optional[Callable[[ToolExecutionContext, ComexToolService], Coroutine[Any, Any, WorkerResult]]] = None
     url: Optional[str] = None
     metadata: Dict[str, Any] = field(default_factory=dict)
+    # Set when this one worker must stop (its tab was closed) while the rest of the run carries on
+    cancel_event: asyncio.Event = field(default_factory=asyncio.Event)
 
 
 @dataclass
@@ -152,20 +154,22 @@ class RunPlan:
     start_url: Optional[str] = None
 
 
-async def _run_until_cancelled(coro: Coroutine[Any, Any, Any], cancellation_event: asyncio.Event) -> Any:
+async def _run_until_cancelled(coro: Coroutine[Any, Any, Any], *cancellation_events: asyncio.Event) -> Any:
     """
-    Await `coro`, but cancel it as soon as `cancellation_event` is set. Worker loops build their own
-    tool contexts and never observe the run's event themselves, so a Stop must interrupt them here.
+    Await `coro`, but cancel it as soon as any of `cancellation_events` is set (the run's Stop, or one worker's own
+    stop when its tab closes). Worker loops build their own tool contexts and never observe these events themselves,
+    so a Stop must interrupt them here.
     """
     work = asyncio.ensure_future(coro)
-    stop = asyncio.ensure_future(cancellation_event.wait())
+    stops = [asyncio.ensure_future(e.wait()) for e in cancellation_events]
     try:
-        await asyncio.wait({work, stop}, return_when=asyncio.FIRST_COMPLETED)
+        await asyncio.wait({work, *stops}, return_when=asyncio.FIRST_COMPLETED)
     except asyncio.CancelledError:
         work.cancel()
         raise
     finally:
-        stop.cancel()
+        for stop in stops:
+            stop.cancel()
     if not work.done():
         work.cancel()
         try:
@@ -749,6 +753,29 @@ class MultiAgentOrchestrator:
                            build_action_brief(user_request, action, context or "", start_url=start_url, direct=True), start_url)
         return self.create_run(user_request, [task], group_id=group_id, context=context)
 
+    def cancel_tab(self, tab_id: str) -> List[str]:
+        """
+        Stop only the worker working in this tab (its tab was closed); the rest of its run carries on and the run's
+        answer reports that part as stopped. Returns the stopped workers' task ids.
+        """
+        stopped = []
+        for run in self._runs.values():
+            if run.status not in (RunStatus.PENDING, RunStatus.RUNNING):
+                continue
+            for t in run.tasks.values():
+                if t.assigned_tab_id == tab_id and t.status in (TaskStatus.PENDING, TaskStatus.RUNNING):
+                    t.cancel_event.set()
+                    stopped.append(t.id)
+        return stopped
+
+    def cancel_group(self, group_id: str) -> List[str]:
+        """Stop every unfinished run of this tab group (the group was closed). Returns the cancelled run ids."""
+        ids = [r.id for r in self._runs.values()
+               if r.group_id == group_id and r.status in (RunStatus.PENDING, RunStatus.RUNNING)]
+        for rid in ids:
+            self.cancel_run(rid)
+        return ids
+
     def cancel_run(self, run_id: str) -> bool:
         """Signal cooperative cancellation across all workers in a run."""
         run = self._runs.get(run_id)
@@ -925,7 +952,7 @@ class MultiAgentOrchestrator:
                     # 5. Execute task routine
                     if task.task_fn:
                         res = await _run_until_cancelled(
-                            task.task_fn(context, self.tool_service), run.cancellation_event
+                            task.task_fn(context, self.tool_service), run.cancellation_event, task.cancel_event
                         )
                         if not isinstance(res, WorkerResult):
                             task.result = WorkerResult(
@@ -957,7 +984,8 @@ class MultiAgentOrchestrator:
 
                 except asyncio.CancelledError:
                     task.status = TaskStatus.CANCELLED
-                    task.error = "Worker execution was cancelled."
+                    task.error = ("Its tab was closed." if task.cancel_event.is_set() and not run.cancellation_event.is_set()
+                                  else "Worker execution was cancelled.")
                 except PermissionError as pe:
                     task.status = TaskStatus.FAILED
                     task.error = f"Authorization failure: {pe}"
