@@ -104,6 +104,11 @@ async def test_e2e_artifact_memory(temp_db_dir):
         async def side_effect_b(messages, **kwargs):
             nonlocal call_count_b
             call_count_b += 1
+            prompt = "\n".join(str(m.content) for m in messages if getattr(m, "type", "") == "human")
+            if call_count_b == 1 and "[PERSISTENT MEMORY CONTEXT]" in prompt and "SENTINEL_Q1" in prompt:
+                # Automatic recall (graph/recall.py) already put the artifact in the prompt: answer from it, no browsing
+                start = prompt.index("SENTINEL_Q1")
+                return AIMessage(content=f"The retrieved questions are: {prompt[start:start + 60]}", tool_calls=[])
             if call_count_b == 1:
                 # Agent searches memory
                 return AIMessage(content="", tool_calls=[{

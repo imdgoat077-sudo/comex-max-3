@@ -3,6 +3,7 @@ from __future__ import annotations
 import ast
 import ipaddress
 import logging
+import os
 import re
 import secrets
 import time
@@ -24,8 +25,9 @@ PROHIBITED_FOREGROUND_ALIASES: Set[str] = {
 }
 
 # Strict finite lease constraints
-DEFAULT_LEASE_TTL: float = 300.0   # 5 minutes
-MAX_LEASE_TTL: float = 1800.0      # 30 minutes
+MAX_LEASE_TTL: float = 1800.0      # 30 minutes (hard ceiling, not configurable)
+# Default 5 minutes. COMEX_LEASE_TTL_S can lengthen or shorten it, always clamped to [5 s, MAX_LEASE_TTL].
+DEFAULT_LEASE_TTL: float = min(max(float(os.getenv("COMEX_LEASE_TTL_S", "300") or 300), 5.0), MAX_LEASE_TTL)
 
 # Ports considered sensitive internal infrastructure
 SENSITIVE_INTERNAL_PORTS: Set[int] = {

@@ -77,17 +77,19 @@ async def _evaluate_in_ui(ui_ws_url: str, expression: str) -> Any:
     return (result.get("result") or {}).get("value")
 
 
-async def open_agent_tab(tab_id: str, url: Optional[str], label: str, cdp_base_url: str) -> Tuple[str, str]:
+async def open_agent_tab(tab_id: str, url: Optional[str], label: str, cdp_base_url: str,
+                         group_id: Optional[str] = None) -> Tuple[str, str]:
     """
-    Open a visible tab for a worker and return (canonical_target_id, websocket_debugger_url).
-    Raises RuntimeError if the UI or the new tab's CDP target cannot be found.
+    Open a visible tab for a worker and return (canonical_target_id, websocket_debugger_url). With group_id the tab
+    joins that tab group (the chat it works for) in the tab strip. Raises RuntimeError if the UI or the new tab's CDP
+    target cannot be found.
     """
     ui_ws = _find_ui_target_ws(cdp_base_url)
     if not ui_ws:
         raise RuntimeError("Could not find the Comex UI's CDP target to open an agent tab.")
 
-    expression = "window.nexusNative.tabs.openAgentTab({}, {}, {})".format(
-        json.dumps(tab_id), json.dumps(url or DEFAULT_START_URL), json.dumps(label or "")
+    expression = "window.nexusNative.tabs.openAgentTab({}, {}, {}, {})".format(
+        json.dumps(tab_id), json.dumps(url or DEFAULT_START_URL), json.dumps(label or ""), json.dumps(group_id)
     )
     target_id = await _evaluate_in_ui(ui_ws, expression)
     if not target_id or not isinstance(target_id, str):
@@ -115,3 +117,30 @@ async def set_agent_tab_status(tab_id: str, status: str, cdp_base_url: str) -> N
         await _evaluate_in_ui(ui_ws, expression)
     except Exception as e:
         logger.warning(f"Could not update agent status for tab '{tab_id}': {e}")
+
+
+async def describe_tab(tab_id: str, cdp_base_url: str) -> Optional[dict]:
+    """{tabId, targetId, url, title} of a visible tab, from Electron; None if it does not exist."""
+    ui_ws = _find_ui_target_ws(cdp_base_url)
+    if not ui_ws:
+        return None
+    info = await _evaluate_in_ui(ui_ws, "window.nexusNative.tabs.getTabInfo({})".format(json.dumps(tab_id)))
+    return info if isinstance(info, dict) and info.get("targetId") else None
+
+
+def target_ws_url(target_id: str, cdp_base_url: str) -> Optional[str]:
+    for target in _list_cdp_targets(cdp_base_url):
+        if target.get("id") == target_id:
+            return target.get("webSocketDebuggerUrl")
+    return None
+
+
+async def bring_tab_to_front(tab_id: str, cdp_base_url: str) -> None:
+    """Ask the interface to show a tab (the agent moved to it). Best-effort; never raises."""
+    try:
+        ui_ws = _find_ui_target_ws(cdp_base_url)
+        if ui_ws:
+            await _evaluate_in_ui(ui_ws, "window.nexusNative.tabs.requestActivate({})".format(json.dumps(tab_id)))
+    except Exception as e:
+        logger.warning(f"Could not bring tab '{tab_id}' to the front: {e}")
+

@@ -990,7 +990,7 @@ def test_schema_migration_from_old_database():
         # Verify schema version was updated to 4
         res_ver = conn.execute("MATCH (s:SchemaMeta {key: 'schema_version'}) RETURN s.value")
         assert res_ver.has_next()
-        assert res_ver.get_next()[0] == "4"
+        assert res_ver.get_next()[0] == "5"
 
         # 3. Verify old artifact is readable and new columns defaulted to ""
         res = conn.execute("MATCH (a:Artifact {id: 'art_legacy_1'}) RETURN a.title, a.source_url, a.source_run_id, a.source_task_id")

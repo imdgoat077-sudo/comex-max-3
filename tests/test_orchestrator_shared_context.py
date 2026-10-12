@@ -300,6 +300,35 @@ async def test_follow_up_runs_only_after_approval_and_reports_outcome():
     assert "Added Sony WH-CH520 to cart" in result.final_answer
 
 
+async def test_after_approval_the_action_agent_continues_where_the_research_ended():
+    """It used to open a blank tab with only the summary, and search the site again from scratch."""
+    briefs, started = [], []
+
+    def factory(brief):
+        briefs.append(brief)
+        async def fn(ctx, svc):
+            started.append(ctx.metadata.get("start_url"))
+            if "YOUR TASK (approved by the user)" in brief:
+                return WorkerResult(findings="Selected the 7:30 pm show.", success=True)
+            return WorkerResult(findings="Jailer 2 at PVR, 7:30 pm", success=True,
+                                source_urls=["https://in.bookmyshow.com/explore/movies-chennai",
+                                             "https://in.bookmyshow.com/movies/chennai/jailer-2/ET1"])
+        return fn
+
+    async def approve(run_id, action):
+        return True
+
+    orch = _orchestrator(worker_factory=factory, llm=_llm("Jailer 2 is showing at PVR at 7:30 pm."))
+    run = orch.create_run("Book Jailer 2 tickets", [OrchestratorTask(id="bms", description="Find shows",
+                                                                     url="https://in.bookmyshow.com")],
+                          follow_up_action="Select the 7:30 pm show")
+    await orch.execute_run(run, request_approval=approve)
+    action_brief = briefs[-1]
+    assert started[-1] == "https://in.bookmyshow.com/movies/chennai/jailer-2/ET1"
+    assert "the page where the research ended" in action_brief
+    assert "https://in.bookmyshow.com/movies/chennai/jailer-2/ET1" in action_brief
+
+
 async def test_follow_up_is_not_performed_when_declined():
     briefs = []
 

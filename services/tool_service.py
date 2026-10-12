@@ -50,8 +50,10 @@ from nervous.page_io import (
     MAX_EVAL_CHARS,
     PageIOError,
     capture_screenshot,
+    cdp_call,
     describe_point,
     evaluate_readonly,
+    evaluate_script,
     measure_viewport,
     plan_keys,
     pointer_action,
@@ -188,6 +190,9 @@ DEFAULT_PERMITTED_OPERATIONS: frozenset[str] = frozenset({
     "scroll",
     "pointer",
     "select_option",
+    "page_script",   # run JavaScript that may change the page (used by programs)
+    "cdp",           # raw CDP on a safe allow-list, on the program's own tab
+    "program",       # start a browser program (Python in a subprocess that reaches the browser only through this service)
     "get_context",
     "search_memory",
     "save_artifact",
@@ -210,6 +215,7 @@ VALID_MEMORY_DOMAINS: frozenset[str] = frozenset({
     "ARTIFACTS",
     "USER",
     "SKILLS",
+    "LESSONS",
 })
 MAX_MEMORY_QUERY_LENGTH: int = 1_000
 MAX_AGGREGATE_MEMORY_OUTPUT_CHARS: int = 16_000
@@ -2432,11 +2438,14 @@ class ComexToolService:
         if err_res:
             return err_res
 
+        before: Dict[str, Any] = {}
+
         async def _do_click() -> Any:
             async with session.action_lock:
                 auth_res = self._revalidate_locked_authority(context, "click")
                 if auth_res is not None:
                     return auth_res
+                before["fingerprint"] = await self._page_fingerprint(session)
                 return await self._execute_click_unlocked(session, selector, context)
 
         try:
@@ -2446,8 +2455,11 @@ class ComexToolService:
             gate_res = res_or_gate
             dur_ms = int((time.monotonic() - t0) * 1000)
             if gate_res.executed or gate_res.handler_invoked:
+                data = _with_dialog(session, gate_res.execution_result)
+                if gate_res.executed and isinstance(data, dict):
+                    await self._report_page_change(session, before.get("fingerprint"), data)
                 return ToolResult.ok(
-                    data=_with_dialog(session, gate_res.execution_result),
+                    data=data,
                     evidence={
                         "rule": getattr(gate_res.decision, "rule_name", "ALLOW"),
                         "handler_invoked": gate_res.handler_invoked,
@@ -3102,6 +3114,26 @@ class ComexToolService:
         if getattr(st, "is_navigating", False):
             raise PageIOError("navigating", "The page is still navigating. Call browser_wait with {\"type\": \"idle\"} and try again.")
 
+    async def _report_page_change(self, session: Any, before: Any, data: Dict[str, Any]) -> None:
+        """
+        Tell the agent whether a click changed the page and where it now is, so it need not spend a step looking.
+        A click that navigates can still be loading a moment later, so an unreadable page counts as changed.
+        """
+        if before is None:
+            return
+        await asyncio.sleep(0.12)
+        after = await self._page_fingerprint(session)
+        if after is None:
+            await asyncio.sleep(0.35)
+            after = await self._page_fingerprint(session)
+        data["page_changed"] = after != before
+        if data["page_changed"]:
+            try:
+                data["page"] = (await evaluate_readonly(
+                    session.cdp, "({title: document.title, url: location.href})", timeout_ms=600))["value"]
+            except PageIOError:
+                pass
+
     async def _page_fingerprint(self, session: Any) -> Any:
         try:
             return (await evaluate_readonly(session.cdp, _FINGERPRINT_JS, timeout_ms=600))["value"]
@@ -3114,6 +3146,27 @@ class ComexToolService:
         async def body(session: Any) -> Any:
             return await evaluate_readonly(session.cdp, expression, timeout_ms=timeout_ms, max_chars=max_chars)
         return await self._run_session_op(context, "evaluate", body, evidence={"mode": "read_only_engine_enforced"})
+
+    async def page_script(self, context: ToolExecutionContext, expression: str, max_chars: int = 12000,
+                          timeout_ms: int = 15000) -> ToolResult:
+        """
+        Run JavaScript in the page that MAY change it (DOM writes, events, timers, fetch), with a user gesture and
+        promises awaited. Not side-effect free, unlike `evaluate`: it needs its own permitted operation. It refuses
+        the Comex interface, browser-internal pages and mid-navigation, like every other input operation.
+        """
+        async def body(session: Any) -> Any:
+            await self._input_guard(session)
+            return await evaluate_script(session.cdp, expression, timeout_ms=timeout_ms, max_chars=max_chars)
+        return await self._run_session_op(context, "page_script", body, evidence={"mode": "page_script_may_change_page"})
+
+    async def cdp(self, context: ToolExecutionContext, method: str, params: Optional[Dict[str, Any]] = None,
+                  timeout_s: float = 20.0) -> ToolResult:
+        """One raw CDP call on this tab. Only the allow-listed methods in nervous.page_io.CDP_ALLOWED are accepted."""
+        async def body(session: Any) -> Any:
+            await self._input_guard(session)
+            out = await cdp_call(session.cdp, method, params, timeout_s=timeout_s)
+            return out if isinstance(out, dict) else {"result": out}
+        return await self._run_session_op(context, "cdp", body, evidence={"method": method})
 
     async def read_table(self, context: ToolExecutionContext, selector: Optional[str] = None, table_index: Optional[int] = None,
                          start_row: int = 0, max_rows: int = 500) -> ToolResult:
@@ -3162,8 +3215,6 @@ class ComexToolService:
     async def wait_for(self, context: ToolExecutionContext, condition: Dict[str, Any], timeout_ms: int = 5000) -> ToolResult:
         """Wait on a typed page condition (idle, text, selector, js, url) instead of sleeping. Read-only."""
         async def body(session: Any) -> Any:
-            if not isinstance(condition, dict) or "type" not in condition:
-                raise PageIOError("validation", "condition must be an object with a 'type'.")
             return await pio_wait_for(session.cdp, session.tracker.state, condition, timeout_ms=timeout_ms)
         return await self._run_session_op(context, "wait_for", body)
 

@@ -44,6 +44,8 @@ _REF_HELPERS_JS = (
     "const isVisible = (el) => {"
     "  const r = el.getBoundingClientRect();"
     "  if (r.width < 1 || r.height < 1) return false;"
+    # Accessibility-only labels are parked far off-screen (left: -10000px): no scroll can ever reach them
+    "  if (r.right + window.scrollX <= 0 || r.bottom + window.scrollY <= 0) return false;"
     "  const cs = window.getComputedStyle(el);"
     "  return cs.visibility !== 'hidden' && cs.display !== 'none' && cs.opacity !== '0';"
     "};"
@@ -275,6 +277,8 @@ class TabSessionContext:
             if is_main and frame.get("id"):
                 self.main_frame_id = frame.get("id")
             self.tracker.handle_frame_navigated(frame.get("url", ""), is_main_frame=is_main)
+        elif method == "Page.domContentEventFired":
+            self.tracker.handle_dom_content_loaded()
         elif method == "Page.loadEventFired":
             self.tracker.handle_load_event_fired()
         elif method == "Page.javascriptDialogOpening":
@@ -575,7 +579,8 @@ class TabSessionContext:
             f"  {_REF_HELPERS_JS}"
             "  const all = Array.from(document.querySelectorAll(INTERACTIVE_SELECTOR)).filter(isVisible);"
             "  const vh = window.innerHeight;"
-            "  const inView = (el) => { const r = el.getBoundingClientRect(); return r.bottom > 0 && r.top < vh; };"
+            "  const vw = window.innerWidth;"
+            "  const inView = (el) => { const r = el.getBoundingClientRect(); return r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw; };"
             "  const ordered = all.filter(inView).concat(all.filter(el => !inView(el)));"
             "  const items = ordered.slice(0, limit).map(describe);"
             "  return {"

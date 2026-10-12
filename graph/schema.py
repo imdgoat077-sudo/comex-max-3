@@ -3,7 +3,7 @@ DDL definitions and migration runner for the Comex Agent Graph Memory.
 Uses Kuzu's Cypher-like DDL.
 """
 
-SCHEMA_VERSION = "4"
+SCHEMA_VERSION = "5"
 
 NODE_TABLES = [
     """
@@ -169,6 +169,23 @@ NODE_TABLES = [
     )
     """,
     """
+    CREATE NODE TABLE IF NOT EXISTS Lesson(
+        id STRING,
+        domain STRING,
+        obstacle STRING,
+        approach STRING,
+        avoid STRING,
+        uses INT64,
+        successes INT64,
+        failures INT64,
+        status STRING,
+        source_agent_id STRING,
+        created_at TIMESTAMP,
+        updated_at TIMESTAMP,
+        PRIMARY KEY(id)
+    )
+    """,
+    """
     CREATE NODE TABLE IF NOT EXISTS AntiPattern(
         id STRING,
         domain STRING,
@@ -199,6 +216,7 @@ REL_TABLES = [
     "CREATE REL TABLE IF NOT EXISTS COMPILED_FROM(FROM SiteAdapter TO Episode)",
     "CREATE REL TABLE IF NOT EXISTS MATCHES_DOM(FROM SiteAdapter TO DOMFingerprint)",
     "CREATE REL TABLE IF NOT EXISTS HAS_ANTIPATTERN(FROM Page TO AntiPattern)",
+    "CREATE REL TABLE IF NOT EXISTS LESSON_FROM(FROM Lesson TO Agent)",
 ]
 
 
@@ -243,7 +261,8 @@ def run_migrations(conn) -> None:
         ("Skill", "Skill_FTS", "['name', 'domain', 'description', 'code_snippet']"),
         ("Reflection", "Reflection_FTS", "['novelty_reason', 'critique', 'lesson_learned']"),
         ("SiteAdapter", "SiteAdapter_FTS", "['name', 'domain', 'action_intent', 'code_template']"),
-        ("AntiPattern", "AntiPattern_FTS", "['domain', 'failed_selector', 'trap_type', 'mitigation_hint']")
+        ("AntiPattern", "AntiPattern_FTS", "['domain', 'failed_selector', 'trap_type', 'mitigation_hint']"),
+        ("Lesson", "Lesson_FTS", "['domain', 'obstacle', 'approach', 'avoid']")
     ]
     for table_name, index_name, properties in fts_indices:
         try:

@@ -13,6 +13,18 @@ import kuzu
 
 from .entity_resolution import canonical_key, extract_domain
 from .schema import run_migrations
+import hashlib
+
+
+def _stable_id(prefix: str, text: str) -> str:
+    """Same input, same id, in every process. (Python's hash() is salted per process, so ids built from it changed on
+    every restart and MERGE created a duplicate memory each time.)"""
+    return f"{prefix}_{hashlib.sha1(text.encode('utf-8')).hexdigest()[:12]}"
+
+
+# A lesson keeps being offered while it helps. Once it has failed this often, and more often than it helped, it is
+# demoted: kept for the record, never injected again.
+LESSON_DEMOTE_FAILURES = 3
 
 logger = logging.getLogger(__name__)
 
@@ -592,6 +604,8 @@ class AgentGraphStore:
                 domains_to_search = [("UserMemory", "UserMemory_FTS")]
             elif norm_domain == "SKILLS":
                 domains_to_search = [("Skill", "Skill_FTS")]
+            elif norm_domain == "LESSONS":
+                domains_to_search = [("Lesson", "Lesson_FTS")]
             elif norm_domain == "ALL":
                 domains_to_search = [
                     ("Entity", "Entity_FTS"),
@@ -599,7 +613,8 @@ class AgentGraphStore:
                     ("ToolCall", "ToolCall_FTS"),
                     ("Artifact", "Artifact_FTS"),
                     ("UserMemory", "UserMemory_FTS"),
-                    ("Skill", "Skill_FTS")
+                    ("Skill", "Skill_FTS"),
+                    ("Lesson", "Lesson_FTS"),
                 ]
             else:
                 logger.warning(f"Unknown search domain '{domain}', returning empty results.")
@@ -686,6 +701,7 @@ class AgentGraphStore:
                                 result_dict["source_url"] = str(source_url)
                             else:
                                 result_dict["content_excerpt"] = f"Artifact [{atype}]: {title}\n{content}"
+                            result_dict["artifact_type"] = str(atype or "")
 
                             if source_run_id:
                                 result_dict["source_run_id"] = str(source_run_id)
@@ -728,6 +744,17 @@ class AgentGraphStore:
                                 result_dict["provenance"] = prov_res.get_next()[0]
                             elif node.get("source_agent_id"):
                                 result_dict["provenance"] = str(node.get("source_agent_id"))
+
+                        elif table_name == "Lesson":
+                            if node.get("status") == "demoted":
+                                continue  # it kept failing; do not offer it again
+                            ts = node.get("updated_at") or node.get("created_at")
+                            result_dict["timestamp"] = str(ts) if ts is not None else ""
+                            text = f"Lesson ({node.get('domain')}): Obstacle: {node.get('obstacle')}\nWhat worked: {node.get('approach')}"
+                            if node.get("avoid"):
+                                text += f"\nAvoid: {node.get('avoid')}"
+                            result_dict["content_excerpt"] = text
+                            result_dict["provenance"] = str(node.get("source_agent_id") or "")
 
                         all_results.append(result_dict)
                 except Exception as e:
@@ -797,7 +824,9 @@ class AgentGraphStore:
         """Upsert a piece of UserMemory (preference, profile fact, constraint)."""
         with self._lock:
             now = _utcnow()
-            mem_id = f"usr_{hash(f'{category}:{key}') & 0xFFFFFFFF:08x}"
+            existing = self.conn.execute(
+                "MATCH (u:UserMemory) WHERE u.category = $c AND u.key = $k RETURN u.id LIMIT 1", {"c": category, "k": key})
+            mem_id = existing.get_next()[0] if existing.has_next() else _stable_id("usr", f"{category}:{key}")
             query = """
             MERGE (u:UserMemory {id: $id})
             ON CREATE SET u.category = $category,
@@ -890,11 +919,11 @@ class AgentGraphStore:
             # Semantic deduplication if target_id not provided
             if not target_id:
                 # 1. Exact match hash
-                exact_hash_id = f"skl_{hash(f'{domain}:{name}') & 0xFFFFFFFF:08x}"
-                check_q = "MATCH (s:Skill {id: $id}) RETURN s.id"
-                res_exact = self.conn.execute(check_q, {"id": exact_hash_id})
+                exact_hash_id = _stable_id("skl", f"{domain}:{name}")
+                res_exact = self.conn.execute("MATCH (s:Skill) WHERE s.domain = $d AND s.name = $n RETURN s.id LIMIT 1",
+                                              {"d": domain, "n": name})
                 if res_exact.has_next():
-                    target_id = exact_hash_id
+                    target_id = res_exact.get_next()[0]
                 else:
                     # 2. Token overlap similarity match against existing skills in this domain
                     find_q = "MATCH (s:Skill) WHERE s.domain = $domain OR s.domain = '*' RETURN s"
@@ -1072,12 +1101,13 @@ class AgentGraphStore:
         with self._lock:
             query = """
             MATCH (s:Skill)
-            WHERE s.domain = $domain OR s.domain = '*'
+            WHERE s.domain = $domain OR s.domain = $www OR s.domain = '*'
             RETURN s
             ORDER BY s.success_count DESC, s.usage_count DESC
             LIMIT $limit
             """
-            res = self.conn.execute(query, {"domain": domain, "limit": limit})
+            bare = (domain or "").lower().removeprefix("www.")  # older skills were saved with "www."
+            res = self.conn.execute(query, {"domain": bare, "www": f"www.{bare}", "limit": limit})
             skills = []
             while res.has_next():
                 s = res.get_next()[0]
@@ -1330,7 +1360,10 @@ class AgentGraphStore:
         """Record or increment a known anti-pattern for a domain."""
         with self._lock:
             now = _utcnow()
-            ap_id = f"ap_{hash(f'{domain}:{failed_selector}') & 0xFFFFFFFF:08x}"
+            existing = self.conn.execute(
+                "MATCH (ap:AntiPattern) WHERE ap.domain = $d AND ap.failed_selector = $f RETURN ap.id LIMIT 1",
+                {"d": domain.lower(), "f": failed_selector})
+            ap_id = existing.get_next()[0] if existing.has_next() else _stable_id("ap", f"{domain.lower()}:{failed_selector}")
             query = """
             MERGE (ap:AntiPattern {id: $id})
             ON CREATE SET ap.domain = $domain,
@@ -1360,12 +1393,13 @@ class AgentGraphStore:
         with self._lock:
             query = """
             MATCH (ap:AntiPattern)
-            WHERE ap.domain = $domain OR ap.domain = '*'
+            WHERE ap.domain = $domain OR ap.domain = $www OR ap.domain = '*'
             RETURN ap
             ORDER BY ap.occurrence_count DESC, ap.last_seen_at DESC
             LIMIT $limit
             """
-            res = self.conn.execute(query, {"domain": domain.lower(), "limit": limit})
+            bare = domain.lower().removeprefix("www.")
+            res = self.conn.execute(query, {"domain": bare, "www": f"www.{bare}", "limit": limit})
             antipatterns = []
             while res.has_next():
                 row = res.get_next()[0]
@@ -1378,3 +1412,119 @@ class AgentGraphStore:
                     "occurrence_count": row.get("occurrence_count", 1)
                 })
             return antipatterns
+
+    # ── Lessons: what got an agent past an obstacle on a site, with evidence of whether it keeps helping ──────────
+
+    def save_lesson(self, domain: str, obstacle: str, approach: str, avoid: str = "", agent_id: str | None = None) -> str:
+        """
+        Record a lesson from a difficult run. A lesson about the same obstacle on the same site (by word overlap) is
+        refined instead of duplicated; a demoted lesson that is learned again comes back on probation.
+        """
+        domain = (domain or "*").lower()
+        obstacle, approach, avoid = (obstacle or "").strip()[:400], (approach or "").strip()[:600], (avoid or "").strip()[:300]
+        if not obstacle or not approach:
+            return ""
+        with self._lock:
+            now = _utcnow()
+            tokens = self._extract_skill_tokens(obstacle)
+            target = None
+            res = self.conn.execute("MATCH (l:Lesson) WHERE l.domain = $d RETURN l.id, l.obstacle", {"d": domain})
+            while res.has_next():
+                lid, lob = res.get_next()
+                other = self._extract_skill_tokens(lob or "")
+                if tokens and other and len(tokens & other) / len(tokens | other) >= 0.5:
+                    target = lid
+                    break
+            lesson_id = target or _stable_id("les", f"{domain}:{' '.join(sorted(tokens)) or obstacle.lower()}")
+            # A demoted lesson learned again has a new approach: it gets a fresh record, on probation
+            self.conn.execute("MATCH (l:Lesson {id: $id}) WHERE l.status = 'demoted' "
+                              "SET l.uses = 0, l.successes = 0, l.failures = 0, l.status = 'probation'", {"id": lesson_id})
+            self.conn.execute(
+                """
+                MERGE (l:Lesson {id: $id})
+                ON CREATE SET l.domain = $domain, l.obstacle = $obstacle, l.approach = $approach, l.avoid = $avoid,
+                              l.uses = 0, l.successes = 0, l.failures = 0, l.status = 'active',
+                              l.source_agent_id = $agent, l.created_at = $now, l.updated_at = $now
+                ON MATCH SET l.approach = $approach, l.avoid = $avoid, l.updated_at = $now
+                """,
+                {"id": lesson_id, "domain": domain, "obstacle": obstacle, "approach": approach, "avoid": avoid,
+                 "agent": agent_id or "", "now": now})
+            if agent_id:
+                try:
+                    self.conn.execute("MATCH (l:Lesson {id: $l}), (ag:Agent {id: $a}) MERGE (l)-[:LESSON_FROM]->(ag)",
+                                      {"l": lesson_id, "a": agent_id})
+                except Exception:
+                    pass
+            return lesson_id
+
+    def find_lessons(self, domain: str, limit: int = 3) -> list[dict]:
+        """Lessons worth offering on this site: not demoted, best evidence first ((successes+1)/(uses+2)), then newest."""
+        with self._lock:
+            res = self.conn.execute(
+                "MATCH (l:Lesson) WHERE l.domain = $d AND l.status <> 'demoted' RETURN l", {"d": (domain or "").lower()})
+            rows = []
+            while res.has_next():
+                l = res.get_next()[0]
+                rows.append({k: l.get(k) for k in ("id", "domain", "obstacle", "approach", "avoid", "uses", "successes",
+                                                   "failures", "status", "updated_at")})
+        rows.sort(key=lambda r: (((r["successes"] or 0) + 1) / ((r["uses"] or 0) + 2), str(r["updated_at"])), reverse=True)
+        return rows[:limit]
+
+    def record_lesson_outcome(self, lesson_ids: list, success: bool) -> None:
+        """The lessons were offered to a run; count whether that run succeeded, and demote lessons that keep failing."""
+        if not lesson_ids:
+            return
+        with self._lock:
+            for lid in lesson_ids:
+                self.conn.execute(
+                    "MATCH (l:Lesson {id: $id}) SET l.uses = l.uses + 1, "
+                    "l.successes = l.successes + $ok, l.failures = l.failures + $bad, l.updated_at = $now",
+                    {"id": lid, "ok": 1 if success else 0, "bad": 0 if success else 1, "now": _utcnow()})
+                self.conn.execute(
+                    "MATCH (l:Lesson {id: $id}) WHERE l.failures >= $n AND l.failures > l.successes SET l.status = 'demoted'",
+                    {"id": lid, "n": LESSON_DEMOTE_FAILURES})
+                if success:
+                    self.conn.execute("MATCH (l:Lesson {id: $id}) WHERE l.status = 'probation' SET l.status = 'active'", {"id": lid})
+
+    def record_skill_use(self, skill_ids: list, success: bool) -> None:
+        """Skills offered to a run: one more use, and one more success if the run succeeded."""
+        if not skill_ids:
+            return
+        with self._lock:
+            for sid in skill_ids:
+                self.conn.execute(
+                    "MATCH (s:Skill {id: $id}) SET s.usage_count = s.usage_count + 1, s.success_count = s.success_count + $ok",
+                    {"id": sid, "ok": 1 if success else 0})
+
+    def upsert_conversation_summary(self, conversation_id: str, title: str, summary: str) -> str:
+        """The compacted summary of a finished chat, as an artifact with a fixed id: compacting twice updates it."""
+        art_id = f"convsum_{conversation_id}"
+        with self._lock:
+            now = _utcnow()
+            self.conn.execute(
+                """
+                MERGE (a:Artifact {id: $id})
+                ON CREATE SET a.artifact_type = 'conversation_summary', a.title = $title, a.content = $content,
+                              a.created_at = $now, a.source_agent_id = '', a.source_url = '', a.source_run_id = $cid,
+                              a.source_task_id = ''
+                ON MATCH SET a.title = $title, a.content = $content
+                """,
+                {"id": art_id, "title": (title or "Conversation")[:200], "content": summary or "", "now": now, "cid": conversation_id})
+        return art_id
+
+    def list_lessons(self, limit: int = 50) -> list[dict]:
+        """Every lesson, newest first, for the Memory view (demoted ones included, marked as such)."""
+        with self._lock:
+            res = self.conn.execute("MATCH (l:Lesson) RETURN l ORDER BY l.updated_at DESC LIMIT $n", {"n": int(limit)})
+            out = []
+            while res.has_next():
+                l = res.get_next()[0]
+                out.append({k: (str(l.get(k)) if k == "updated_at" else l.get(k))
+                            for k in ("id", "domain", "obstacle", "approach", "avoid", "uses", "successes", "failures", "status", "updated_at")})
+            return out
+
+    def delete_lesson(self, lesson_id: str) -> bool:
+        with self._lock:
+            self.conn.execute("MATCH (l:Lesson {id: $id}) DETACH DELETE l", {"id": lesson_id})
+            return True
+

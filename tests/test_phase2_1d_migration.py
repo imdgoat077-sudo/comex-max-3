@@ -958,7 +958,8 @@ class TestActualRegisteredBrowserTools(unittest.IsolatedAsyncioTestCase):
         # 5. browser_inspect
         res_insp = await tool_dict["browser_inspect"].ainvoke({"max_elements": 20})
         self.assertIn("returned", res_insp)
-        mock_svc.inspect.assert_awaited_once_with(mock_ctx, 20)
+        # navigate already attached a short page view (one inspect call); this is the explicit one
+        mock_svc.inspect.assert_awaited_with(mock_ctx, 20)
 
 
 # ---------------------------------------------------------------------------

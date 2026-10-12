@@ -333,6 +333,31 @@ async def test_stop_and_shutdown_cancel_running_helpers():
         assert "running" not in helpers.describe()
 
 
+async def test_a_helper_that_is_slow_to_stop_is_still_reported_finished_when_the_main_agent_ends():
+    async def behaviour(brief, inbox, ctx):
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            await asyncio.sleep(1.0)  # still finishing a browser call
+            raise
+        return WorkerResult(findings="late", success=True)
+
+    events = []
+
+    async def emit(kind, data):
+        events.append((kind, data))
+
+    orch, p1, p2 = _helper_env(behaviour)
+    with p1, p2:
+        helpers = _as.HelperAgentManager(emit)
+        await helpers.start("slow to stop")
+        await asyncio.sleep(0.05)
+        await helpers.shutdown(grace_s=0.2)
+        finished = [d for k, d in events if k == "helper_finished"]
+        assert finished and finished[-1]["agent_id"] == "helper-1" and finished[-1]["status"] == "cancelled"
+        await helpers.wait(timeout_s=5)  # let the helper wind down before the loop closes
+
+
 async def test_inbox_messages_are_delivered_into_the_agent_loop():
     from langchain_core.messages import AIMessage
 

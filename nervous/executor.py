@@ -46,6 +46,27 @@ class SelectorClickExecutor:
     def set_visual_cursor_hook(self, hook: Optional[Callable[[float, float, str, str], None]]) -> None:
         self._visual_cursor_hook = hook
 
+    async def _require_on_screen(self, x: float, y: float) -> None:
+        """
+        A mouse event outside the visible page lands on nothing yet is accepted, so the click would be reported as
+        done. That happens with accessibility-only elements that pages park far off-screen (left: -10000px):
+        scrolling cannot reach them. Refuse with a message that tells the agent what to do instead.
+        If the viewport cannot be measured the click goes ahead, as before.
+        """
+        try:
+            metrics = await self._cdp.send("Page.getLayoutMetrics", {})
+        except Exception:
+            return
+        view = metrics.get("cssVisualViewport") or metrics.get("visualViewport") or {}
+        width, height = view.get("clientWidth"), view.get("clientHeight")
+        if not width or not height or (0 <= x <= width and 0 <= y <= height):
+            return
+        raise RuntimeError(
+            f"That element is outside the visible page (at x={x:.0f}, y={y:.0f}; the page shows {width:.0f}x{height:.0f}) "
+            "and scrolling did not bring it into view. It is probably a hidden accessibility label, not the real control. "
+            "Look for the visible one with browser_find or browser_inspect."
+        )
+
     async def execute(self, action: str, binding: TargetBinding, **kwargs: Any) -> Dict[str, Any]:
         """
         Execute logical click on the bound target.
@@ -100,6 +121,8 @@ class SelectorClickExecutor:
         ys = [border_quad[1], border_quad[3], border_quad[5], border_quad[7]]
         target_x = sum(xs) / 4.0
         target_y = sum(ys) / 4.0
+
+        await self._require_on_screen(target_x, target_y)
 
         # ── Step 5: Immediate pre-input re-validation ──────────────────
         fail_reason = validate_binding_integrity(

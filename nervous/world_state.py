@@ -293,6 +293,17 @@ class WorldStateTracker:
             # Mid-action navigation strictly invalidates active target
             self.state.invalidate_target()
 
+    def handle_dom_content_loaded(self) -> None:
+        """
+        The document is parsed and usable. The `load` event can lag behind it by many seconds on pages with ads or
+        trackers (it waits for every image and frame), and nothing should be refused as "navigating" for that long:
+        a real visitor is already typing. Changes to the page after this point are still caught by the settling rules.
+        """
+        self.state.state_watermark += 1
+        if self.state.is_navigating:
+            self.state.is_navigating = False
+            self.state.lifecycle_phase = "DOM_SETTLING"
+
     def handle_load_event_fired(self) -> None:
         self.state.state_watermark += 1
         self.state.is_navigating = False

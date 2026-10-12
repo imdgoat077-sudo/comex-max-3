@@ -120,7 +120,8 @@ async def evaluate_readonly(
                 "side_effect",
                 "That expression could change the page, so it was not run. Only read operations are allowed "
                 "(querySelector/querySelectorAll, attributes, text, rects, computed style). To change the page use "
-                "the click, type, key, scroll or pointer tools. Note: use querySelector (getElementById is only accepted with a literal id).",
+                "the click, type, key, scroll or pointer tools; to fill an editor inside an iframe, click into it with browser_pointer "
+                "and call browser_keys(text=...). Note: use querySelector (getElementById is only accepted with a literal id).",
             )
         raise PageIOError("js_error", desc.split("\n")[0][:300])
     if "error" in res:  # protocol level (for example "Execution was terminated" on timeout)
@@ -142,6 +143,96 @@ async def evaluate_readonly(
         # A cut-off JSON document is not valid JSON, so hand back text and say so.
         return {"value": text[:max_chars], "truncated": True, "chars": len(text), "type": remote.get("type")}
     return {"value": value, "truncated": False, "chars": len(text), "type": remote.get("type")}
+
+
+# ──────────────────────────────────────────────────────────────────────
+#  Programs: page scripts that may change the page, and raw CDP on a safe list
+# ──────────────────────────────────────────────────────────────────────
+
+MAX_SCRIPT_CHARS = 60_000
+
+# Raw CDP methods a program may call on its own tab. Input, DOM reading and focus, evaluation, layout and screenshots.
+# Deliberately absent: Target.* (open or attach other tabs), Browser.*, Storage.*, Network.* (cookies), Page.navigate
+# (use goto so the URL policy applies), Emulation.* (changes the viewport behind the screenshot gate), file chooser and download control.
+CDP_ALLOWED: frozenset = frozenset({
+    "Input.dispatchMouseEvent", "Input.dispatchKeyEvent", "Input.insertText", "Input.dispatchTouchEvent",
+    "DOM.getDocument", "DOM.querySelector", "DOM.querySelectorAll", "DOM.getBoxModel", "DOM.resolveNode", "DOM.describeNode",
+    "DOM.getNodeForLocation", "DOM.scrollIntoViewIfNeeded", "DOM.focus",
+    "Runtime.evaluate", "Runtime.callFunctionOn", "Runtime.getProperties",
+    "Page.getLayoutMetrics", "Page.captureScreenshot",
+    "Accessibility.getFullAXTree", "DOMSnapshot.captureSnapshot",
+})
+
+
+def _package_value(remote: Dict[str, Any], max_chars: int) -> Dict[str, Any]:
+    value = remote.get("value") if remote.get("type") != "undefined" else None
+    try:
+        text = json.dumps(value, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        text = json.dumps(str(value), ensure_ascii=False)
+    if len(text) > max_chars:
+        return {"value": text[:max_chars], "truncated": True, "chars": len(text), "type": remote.get("type")}
+    return {"value": value, "truncated": False, "chars": len(text), "type": remote.get("type")}
+
+
+async def evaluate_script(
+    cdp: Any,
+    expression: str,
+    *,
+    timeout_ms: int = 15000,
+    max_chars: int = MAX_EVAL_OUTPUT_CHARS,
+) -> Dict[str, Any]:
+    """
+    Run JavaScript in the page and let it change the page (DOM writes, events, timers, fetch), with a user gesture,
+    promises awaited, a time limit and an output cap. Unlike evaluate_readonly this is NOT side-effect free: it is the
+    page-side half of a program. The caller (ComexToolService.page_script) authorizes it under its own operation name.
+    """
+    if not isinstance(expression, str) or not expression.strip():
+        raise PageIOError("validation", "expression must be a non-empty string.")
+    if len(expression) > MAX_SCRIPT_CHARS:
+        raise PageIOError("validation", f"script is {len(expression)} chars; the limit is {MAX_SCRIPT_CHARS}.")
+    timeout_ms = max(100, min(int(timeout_ms), 60000))
+    max_chars = max(200, min(int(max_chars), MAX_EVAL_OUTPUT_CHARS * 3))
+    try:
+        res = await cdp.send("Runtime.evaluate", {
+            "expression": expression, "returnByValue": True, "awaitPromise": True, "userGesture": True,
+            "timeout": timeout_ms, "silent": True, "generatePreview": False,
+        })
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        msg = str(e)
+        if "terminated" in msg.lower():
+            raise PageIOError("timeout", f"The script ran longer than {timeout_ms} ms and was stopped.") from e
+        raise PageIOError("protocol", msg[:300]) from e
+    details = res.get("exceptionDetails")
+    if details:
+        exc = details.get("exception") or {}
+        desc = str(exc.get("description") or details.get("text") or "JavaScript error")
+        raise PageIOError("js_error", desc.split("\n")[0][:300])
+    if "error" in res:
+        msg = str(res["error"].get("message", res["error"]))
+        if "terminated" in msg.lower():
+            raise PageIOError("timeout", f"The script ran longer than {timeout_ms} ms and was stopped.")
+        raise PageIOError("protocol", msg[:300])
+    remote = res.get("result", {})
+    if remote.get("subtype") == "error":
+        raise PageIOError("js_error", str(remote.get("description", "error"))[:300])
+    return _package_value(remote, max_chars)
+
+
+async def cdp_call(cdp: Any, method: str, params: Optional[Dict[str, Any]] = None, *, timeout_s: float = 20.0) -> Any:
+    """One raw CDP call on the program's own tab, refused unless the method is on CDP_ALLOWED."""
+    if method not in CDP_ALLOWED:
+        raise PageIOError("blocked", f"CDP method {method!r} is not available to programs. Allowed: {', '.join(sorted(CDP_ALLOWED))}.")
+    try:
+        return await asyncio.wait_for(cdp.send(method, params or {}), timeout=timeout_s)
+    except asyncio.TimeoutError as e:
+        raise PageIOError("timeout", f"{method} did not answer within {timeout_s:.0f} s.") from e
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        raise PageIOError("protocol", f"{method}: {str(e)[:300]}") from e
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -509,7 +600,7 @@ def parse_key_token(token: str) -> Dict[str, Any]:
     'Enter', 'a', 'A', 'ArrowLeft', 'Control+a', 'Shift+Tab', 'ControlOrMeta+Enter' ->
     {modifiers: bitmask, key, code, vk, text}. Raises PageIOError for anything it cannot map exactly.
     """
-    raw = (token or "").strip()
+    raw = token if token == " " else (token or "").strip()   # a lone space is the Space key, not an empty token
     if not raw:
         raise PageIOError("validation", "empty key.")
     parts = raw.split("+") if len(raw) > 1 else [raw]
@@ -527,7 +618,7 @@ def parse_key_token(token: str) -> Dict[str, Any]:
             modifiers |= _MODIFIER_BITS[low]
         else:
             raise PageIOError("validation", f"unknown modifier '{p}' in '{raw}'. Use Control, Shift, Alt, Meta or ControlOrMeta.")
-    main = parts[-1].strip()
+    main = parts[-1] if parts[-1] == " " else parts[-1].strip()
     low = main.lower()
     if low in _NAMED_KEYS:
         key, code, vk, text = _NAMED_KEYS[low]
@@ -553,12 +644,30 @@ def parse_key_token(token: str) -> Dict[str, Any]:
     )
 
 
+MAX_KEY_TEXT = 50  # longer text is prose, not game input
+
+
 def plan_keys(keys: Sequence[str], text: Optional[str]) -> List[Dict[str, Any]]:
-    """Turn a keys list (and optional text typed as individual key presses) into validated key specs."""
+    """
+    Turn a keys list (and optional text) into validated key specs.
+    Short text is typed as individual key presses, for games and editors that react to key events. Text that is long,
+    or characters with no key (rupee sign, accents, curly quotes), is inserted as text instead, a line at a time with
+    Enter between the lines: that is how a paragraph gets into an editor such as a rich-text box inside an iframe.
+    """
     plan: List[Dict[str, Any]] = []
-    if text:
+    if text and len(text) > MAX_KEY_TEXT:
+        lines = text.split("\n")
+        for i, line in enumerate(lines):
+            if line:
+                plan.append({"insert": line, "token": f"<{len(line)} characters>"})
+            if i < len(lines) - 1:
+                plan.append(parse_key_token("Enter"))
+    elif text:
         for ch in text:
-            plan.append(parse_key_token("Enter" if ch == "\n" else ch))
+            try:
+                plan.append(parse_key_token({"\n": "Enter", "\t": "Tab"}.get(ch, ch)))
+            except PageIOError:
+                plan.append({"insert": ch, "token": ch})
     for k in keys or []:
         plan.append(parse_key_token(k))
     if not plan:
@@ -573,6 +682,12 @@ async def press_keys(cdp: Any, plan: Sequence[Dict[str, Any]], *, delay_ms: int 
     delay = max(0, min(int(delay_ms), 1000)) / 1000.0
     pressed: List[str] = []
     for spec in plan:
+        if "insert" in spec:
+            await cdp.send("Input.insertText", {"text": spec["insert"]})
+            pressed.append(spec["token"])
+            if delay:
+                await asyncio.sleep(delay)
+            continue
         mods = spec["modifiers"]
         down_mods = [m for m in (2, 4, 1, 8) if mods & m]
         acc = 0
@@ -777,6 +892,36 @@ _FINGERPRINT_JS = ("(() => { const b = document.body; return [document.readyStat
                    "document.documentElement.scrollHeight, document.querySelectorAll('*').length, location.href]; })()")
 
 
+_WAIT_TYPES = ("idle", "text", "text_gone", "selector", "js", "url_contains")
+
+
+def normalize_wait_condition(condition: Any) -> Dict[str, Any]:
+    """
+    Accept the shapes a model naturally writes and return a condition with a 'type':
+        {"text": "Added to cart"}  {"selector": "#done"}  {"url": "/checkout"}  {"expected": "Done"}  {"reason": "settle"}
+    A condition that already has a type is returned unchanged.
+    """
+    if not isinstance(condition, dict):
+        raise PageIOError("validation", "condition must be an object, for example {\"type\": \"text\", \"expected\": \"Added to cart\"}.")
+    if condition.get("type"):
+        return condition
+    c = dict(condition)
+    for key, ctype, field in (("text_gone", "text_gone", "expected"), ("text", "text", "expected"),
+                              ("url_contains", "url_contains", "expected"), ("url", "url_contains", "expected"),
+                              ("selector", "selector", "selector"), ("js", "js", "expression"), ("expression", "js", "expression")):
+        if c.get(key):
+            c["type"] = ctype
+            c.setdefault(field, c[key])
+            return c
+    if c.get("expected"):
+        c["type"] = "text"
+        return c
+    if not (set(c) - {"reason", "quiet_ms"}):
+        c["type"] = "idle"   # nothing named to wait for: wait for the page to settle
+        return c
+    raise PageIOError("validation", f"condition needs a 'type' ({', '.join(_WAIT_TYPES)}).")
+
+
 async def wait_for(
     cdp: Any,
     state: Any,
@@ -795,6 +940,7 @@ async def wait_for(
         {"type": "js", "expression": "..."}               read-only expression becomes truthy
         {"type": "url_contains", "expected": "..."}
     """
+    condition = normalize_wait_condition(condition)
     ctype = str(condition.get("type", ""))
     timeout_ms = max(100, min(int(timeout_ms), 30000))
     poll = max(50, min(int(poll_ms), 1000)) / 1000.0

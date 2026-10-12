@@ -2,6 +2,10 @@ import os
 import shutil
 import tempfile
 import pytest
+
+# Tests never touch the user's real chat history: every test session gets its own chat database.
+os.environ["COMEX_CHAT_DB_PATH"] = os.path.join(tempfile.mkdtemp(prefix="comex-chat-test-"), "chats.db")
+
 from graph.store import AgentGraphStore
 
 
