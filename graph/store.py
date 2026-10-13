@@ -51,16 +51,17 @@ class AgentGraphStore:
         unclean = os.path.exists(wal) and os.path.getsize(wal) > 0
         # Configure bounded buffer pool, mmap virtual memory space, and thread count
         # Default 8TB max_db_size triggers macOS ARM64 GPU carveout KERN_PROTECTION_FAILURE (SIGBUS 10).
-        # checkpoint_threshold=0: every write is checkpointed at once. Kuzu 0.11 replays a leftover write-ahead log after an
-        # unclean exit (a killed backend) in a way that breaks rows covered by full-text indexes: the next update or delete
-        # of such a row crashes the process (SIGBUS), on every later start too. With nothing left in the log to replay,
-        # that cannot happen. Cost measured: about 60-160 ms per write.
+        # Kuzu 0.11 replays a leftover write-ahead log after an unclean exit (a killed backend) in a way that breaks rows
+        # covered by full-text indexes: the next update or delete of such a row crashes the process (SIGBUS), on every
+        # later start too. Defence: close cleanly on shutdown (close()), and after an unclean exit rebuild the full-text
+        # indexes when opening (_rebuild_fts_indexes). Checkpointing after every write (checkpoint_threshold=0) would
+        # avoid the replay but makes Kuzu segfault on other write patterns, so Kuzu's default threshold is kept.
         self.db = kuzu.Database(
             db_path,
             buffer_pool_size=256 * 1024 * 1024,
             max_db_size=4 * 1024 * 1024 * 1024,
             max_num_threads=1,
-            checkpoint_threshold=int(os.getenv("COMEX_GRAPH_CHECKPOINT_THRESHOLD", "0")),
+            checkpoint_threshold=int(os.getenv("COMEX_GRAPH_CHECKPOINT_THRESHOLD", "-1")),
         )
         self.conn = kuzu.Connection(self.db, num_threads=1)
         self._lock = threading.Lock()

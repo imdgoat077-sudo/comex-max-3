@@ -1,7 +1,8 @@
 """
 The graph database survives a killed backend. Kuzu 0.11 replays a leftover write-ahead log after an unclean exit in a
 way that breaks rows covered by full-text indexes: the next update of such a row crashed the process (SIGBUS). Found
-live, reproduced for skills, lessons and user facts. Each write is now checkpointed, so nothing is left to replay.
+live, reproduced for skills, lessons and user facts. The store now rebuilds the full-text indexes when it opens a
+database that a killed process left behind, and closes cleanly on shutdown.
 """
 
 from __future__ import annotations
