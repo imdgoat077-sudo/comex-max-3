@@ -846,7 +846,10 @@ class MultiAgentOrchestrator:
                 if not pending:
                     return
                 if len(pending) == 1 and len(done) >= 1:
-                    durations = [(t.end_time_mono - t.start_time_mono) for t in done if t.end_time_mono and t.start_time_mono]
+                    # only workers that finished their part set the pace: one stopped early (its tab was closed) or
+                    # failed fast must not cut the last worker short
+                    durations = [(t.end_time_mono - t.start_time_mono) for t in done
+                                 if t.status == TaskStatus.COMPLETED and t.end_time_mono and t.start_time_mono]
                     if not durations:
                         continue
                     grace = max(STRAGGLER_MIN_GRACE_S, STRAGGLER_GRACE_FACTOR * statistics.median(durations))

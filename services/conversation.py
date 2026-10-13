@@ -127,7 +127,7 @@ class TurnRecorder:
         rec = cls(store, conversation_id, run_id)
         rec.history = store.history_for_model(conversation_id)   # before this turn
         rec.outcomes = store.outcomes(conversation_id)
-        store.append_message(conversation_id, "user", user_text, run_id=run_id, message_id=f"{run_id}:user")
+        store.append_message(conversation_id, "user", user_text, run_id=run_id, message_id=f"{conversation_id}:{run_id}:user")
         return rec
 
     # events of a single-agent run
@@ -161,7 +161,7 @@ class TurnRecorder:
             meta["task_outcome"] = task_outcome
         meta.update(extra or {})
         self.store.append_message(self.conversation_id, "assistant", text or "", kind=kind, meta=meta,
-                                  run_id=self.run_id, message_id=f"{self.run_id}:assistant")
+                                  run_id=self.run_id, message_id=f"{self.conversation_id}:{self.run_id}:assistant")
         found = outcome_from_result(task_outcome) if status == "completed" else None
         if found:
             action, ostatus, url, details = found

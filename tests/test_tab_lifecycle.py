@@ -119,3 +119,62 @@ def test_the_stop_endpoints_are_for_the_app_only():
         assert r.status_code == 200 and set(r.json()) == {"stopped_workers", "stopped_tasks"}
         r = client.post("/chat/groups/g-zz-unknown/close", headers=hdr)
         assert r.status_code == 200 and r.json()["closed_conversation_id"] is None
+
+
+def test_a_tab_joining_a_closed_group_reopens_its_chat():
+    from services.chat_store import get_chat_store
+    client = TestClient(A.app)
+    store = get_chat_store()
+    cid = store.ensure_group("g-undo", "t-1")["conversation_id"]
+    store.close_group("g-undo")
+    assert client.post("/chat/groups/join", json={"group_id": "g-undo", "tab_id": "t-2", "role": "link"}).status_code == 200
+    assert store.conversation(cid)["status"] == "open"
+    assert [t["tab_id"] for t in store.group_tabs("g-undo")] == ["t-2"]
+
+
+def test_a_reply_after_the_group_closed_is_kept_without_reopening_the_chat(store):
+    """Found live: a run stopped by closing its group stored its "Stopped" reply and reopened the chat halfway."""
+    cid = store.ensure_group("g-a", "t-1")["conversation_id"]
+    store.append_message(cid, "user", "find shows")
+    store.close_group("g-a")
+    store.set_compaction(cid, "done", "summary")
+    store.append_message(cid, "assistant", "Stopped.")
+    conv = store.conversation(cid)
+    assert conv["status"] == "closed" and conv["compaction_status"] == "pending"
+    assert [m["content"] for m in store.messages(cid)] == ["find shows", "Stopped."]
+
+
+async def test_a_worker_stopped_by_its_tab_does_not_cut_the_others_short():
+    """Found live: the straggler rule timed the last worker against one that was stopped after 6 s."""
+    from services import orchestrator as O
+    orch, started, rushed = _orch(), set(), []
+
+    async def patient(ctx, svc):
+        started.add("b")
+        await asyncio.sleep(0.8)
+        rushed.append(ctx.metadata["soft_stop"].is_set())  # was it asked to wrap up early?
+        return WorkerResult(findings="b done", success=True)
+
+    tasks = [_slow_task("a", started, 5.0), OrchestratorTask(id="b", description="b", task_fn=patient)]
+    run = orch.create_run("compare", tasks, group_id="g-a")
+    with patch.object(O, "STRAGGLER_MIN_GRACE_S", 0.05), patch.object(O, "STRAGGLER_GRACE_FACTOR", 0.1):
+        job = asyncio.create_task(orch.execute_run(run))
+        while len(started) < 2:
+            await asyncio.sleep(0.01)
+        orch.cancel_tab(run.tasks["a"].assigned_tab_id)
+        res = await job
+    assert rushed == [False]
+    assert run.tasks["b"].status == TaskStatus.COMPLETED and "b done" in res.final_answer
+
+
+def test_the_same_run_id_in_two_conversations_stores_both_turns(store):
+    """Found live: message ids were global, so a run id seen in another chat dropped this chat's turn silently."""
+    from services.conversation import TurnRecorder
+    a = store.ensure_group("g-a", "t-1")["conversation_id"]
+    b = store.ensure_group("g-b", "t-2")["conversation_id"]
+    for cid in (a, b):
+        TurnRecorder.open(store, cid, "task-1", "hello").finish("hi there", "completed")
+    assert [m["content"] for m in store.messages(a)] == ["hello", "hi there"]
+    assert [m["content"] for m in store.messages(b)] == ["hello", "hi there"]
+    TurnRecorder.open(store, a, "task-1", "hello")  # a retried write of the same turn stays single
+    assert len(store.messages(a)) == 2

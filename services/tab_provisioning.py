@@ -13,6 +13,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import urllib.request
 from typing import Any, Optional, Tuple
 from urllib.parse import urlparse
@@ -27,6 +28,12 @@ DEFAULT_START_URL = "https://www.google.com/"
 AGENT_TAB_STATUSES = frozenset({"working", "completed", "failed", "cancelled", "blocked"})
 
 
+def trusted_ui_hosts() -> tuple:
+    """Where the Comex interface is served. COMEX_UI_ORIGIN (one exact host:port) adds an isolated test instance."""
+    extra = os.getenv("COMEX_UI_ORIGIN", "").strip()
+    return ("localhost:5173", "127.0.0.1:5173") + ((extra,) if re.fullmatch(r"(localhost|127\.0\.0\.1):\d{2,5}", extra) else ())
+
+
 def is_trusted_ui_target_url(url: str) -> bool:
     """Strict origin/path validator for the Comex React UI CDP target (never loose substring matching)."""
     if not url:
@@ -34,7 +41,7 @@ def is_trusted_ui_target_url(url: str) -> bool:
     try:
         parsed = urlparse(url)
         if parsed.scheme in ("http", "https"):
-            return parsed.netloc in ("localhost:5173", "127.0.0.1:5173") and parsed.path in ("", "/", "/index.html")
+            return parsed.netloc in trusted_ui_hosts() and parsed.path in ("", "/", "/index.html")
         if parsed.scheme == "file":
             norm = os.path.normpath(parsed.path)
             return norm.endswith(os.path.join("dist", "index.html")) or (

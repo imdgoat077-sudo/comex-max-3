@@ -286,7 +286,11 @@ class ChatStore:
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (mid, conversation_id, seq, role, content or "", kind, json.dumps(meta, default=str) if meta else None, run_id, now))
             if cur.rowcount:
-                self._db.execute("UPDATE conversations SET updated_at = ?, status = 'open' WHERE id = ?", (now, conversation_id))
+                # A reply that lands after its conversation closed (a run stopped by closing its group) is kept, but it
+                # does not reopen the conversation; a summary made before it is redone so it includes the reply.
+                self._db.execute("UPDATE conversations SET updated_at = ?, compaction_status = CASE WHEN status = 'closed' "
+                                 "AND compaction_status = 'done' THEN 'pending' ELSE compaction_status END WHERE id = ?",
+                                 (now, conversation_id))
                 if role == "user":
                     self._db.execute("UPDATE conversations SET title = ? WHERE id = ? AND title = ''",
                                      (" ".join((content or "").split())[:TITLE_CHARS], conversation_id))

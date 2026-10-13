@@ -533,9 +533,11 @@ def classify_tool_result(result: Any) -> tuple[bool, Optional[str]]:
 app = FastAPI(title="Comex Browser-Harness Service")
 
 # Enable CORS so the React frontend can call this service
+from services.tab_provisioning import trusted_ui_hosts as _trusted_ui_hosts  # noqa: E402
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
+    allow_origins=["http://localhost:5173"] + [f"http://{h}" for h in _trusted_ui_hosts()[2:]],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -3070,11 +3072,14 @@ async def chat_attach_conversation(req: ChatGroupRequest):
 
 @app.post("/chat/groups/join")
 async def chat_join_group(req: ChatGroupRequest):
-    """Add a tab to a group, for example a link opened from the chat."""
+    """
+    Add a tab to a group (a link opened from the chat, a tab moved into the group, a restored tab). The group's
+    conversation is created if it has none and reopened if it was closed, so a restored group continues its chat.
+    """
     from services.chat_store import get_chat_store
     if not _chat_id_ok(req.group_id) or not _chat_id_ok(req.tab_id):
         raise HTTPException(status_code=400, detail="invalid group or tab id")
-    get_chat_store().join_group(req.group_id, req.tab_id, role=req.role if req.role in ("main", "agent", "link") else "link")
+    get_chat_store().ensure_group(req.group_id, req.tab_id, role=req.role if req.role in ("main", "agent", "link") else "link")
     return {"success": True}
 
 
@@ -4144,7 +4149,7 @@ def _resolve_foreground_cdp_ws() -> str:
         from services.tab_provisioning import is_trusted_ui_target_url
         for t in pages:
             url = t.get("url", "")
-            if "localhost:5173" in url or is_trusted_ui_target_url(url) or (url.startswith("file:") and "/electron/" in url):
+            if is_trusted_ui_target_url(url) or (url.startswith("file:") and "/electron/" in url):
                 continue
             return t["webSocketDebuggerUrl"]
     except Exception:
