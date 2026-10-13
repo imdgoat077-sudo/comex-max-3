@@ -23,6 +23,7 @@
 }
 
 .tab-strip-scroll {
+  flex: 1 1 auto;
   display: flex;
   align-items: flex-end;
   gap: 2px;
@@ -37,15 +38,9 @@
 .tab-strip.fade-right .tab-strip-scroll { mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent 100%); }
 .tab-strip.fade-left.fade-right .tab-strip-scroll { mask-image: linear-gradient(to right, transparent 0, #000 24px, #000 calc(100% - 24px), transparent 100%); }
 
-.tab-run {
-  display: flex;
-  align-items: flex-end;
-  gap: 2px;
-  height: 100%;
-  flex: 0 1 auto;
-  min-width: 0;
-}
-.tab-run.is-group { position: relative; }
+/* A run of tabs sharing a group: no box of its own, so every tab shares the strip's width evenly (and shrinks only
+   when tabs run out of room, as in Chrome). Tab widths use size containment, which a wrapper box would collapse. */
+.tab-run { display: contents; }
 
 /* ── tab ── */
 .tab {

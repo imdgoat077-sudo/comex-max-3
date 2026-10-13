@@ -39,7 +39,7 @@ function ErrorPage({ tab, onRetry }) {
  * the box is (CLAUDE.md §3.1: measured from .browser-body-layout plus the title-bar offset, never from innerHeight).
  * It draws the Launchpad and error pages itself, and then the native view is hidden.
  */
-export default function PageArea({ tab, isChatOpen, command, onOpenChat, onSubmitLandingPrompt }) {
+export default function PageArea({ tab, isChatOpen, covered = false, command, onOpenChat, onSubmitLandingPrompt }) {
   const isElectron = typeof window !== 'undefined' && window.nexusNative?.isElectron;
   const ref = useRef(null);
   const ownPage = !tab || isInternalUrl(tab.url) || Boolean(tab.error);
@@ -57,7 +57,7 @@ export default function PageArea({ tab, isChatOpen, command, onOpenChat, onSubmi
         y: Math.round(rect.top + MACOS_TITLEBAR_OFFSET),
         width: Math.max(0, Math.round(rect.width - drawerWidth)),
         height: Math.max(0, Math.min(Math.round(rect.height), window.innerHeight - Math.round(rect.top))),
-        isHidden: ownPage,
+        isHidden: ownPage || covered, // a dialog over the page area: pages draw above the interface, so hide it
       });
     };
     const raf = requestAnimationFrame(send);
@@ -67,7 +67,7 @@ export default function PageArea({ tab, isChatOpen, command, onOpenChat, onSubmi
     if (body) ro.observe(body);
     window.addEventListener('resize', send);
     return () => { cancelAnimationFrame(raf); ro.disconnect(); window.removeEventListener('resize', send); };
-  }, [isElectron, tab?.id, ownPage, isChatOpen]);
+  }, [isElectron, tab?.id, ownPage, covered, isChatOpen]);
 
   let content = null;
   if (!tab || isInternalUrl(tab.url)) {

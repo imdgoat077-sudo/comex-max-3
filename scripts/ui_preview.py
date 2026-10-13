@@ -245,11 +245,20 @@ def main():
         ctx.route("**/*", handle)
         if a.native:
             ctx.add_init_script("""
+              // Stand-in for the Electron bridge's agent calls. Tabs themselves run on the page's own TabManager
+              // (window.__comexPreviewTabs) because there is no main process here.
+              const tm = () => window.__comexPreviewTabs;
               window.nexusNative = { isElectron: false, platform: 'preview', tabs: {
-                create(){}, destroy(id){ (window.__destroyed = window.__destroyed || []).push(id); }, setActive(){}, navigate(){},
-                goBack(){}, goForward(){}, reload(){}, setBounds(){}, setAgentStatus(){}, setAgentStep(){},
-                getActiveTarget: async () => null, getTabInfo: async () => null, requestActivate(){},
-                onUpdate(cb){ window.__emitTab = cb; } } };
+                setBounds(){}, getActiveTarget: async () => null, getTabInfo: async () => null,
+                requestActivate(id){ tm()?.setActive(id); }, setAgentStep(){},
+                setAgentStatus(id, status, step){ const m = tm(); if (m && m.tab(id)) m.updateTab(id, { agent: status === 'idle' ? null
+                  : { status, step: step || '', label: m.tab(id).agent?.label || '', since: Date.now() } }); } } };
+              // what an agent's "open my tab" does in the app: a working agent tab in the chat's group
+              window.__emitTab = (_kind, d) => tm().createTab({ id: d.tabId, url: d.url, groupId: d.groupId || window.__activeGroup(),
+                kind: 'agent', title: d.label, activate: false, agent: { status: 'working', step: d.label, label: d.label, since: Date.now() } });
+              window.__activeGroup = () => tm().tab(tm().activeTabId).groupId;
+              const iv = setInterval(() => { const m = tm(); if (!m) return; clearInterval(iv);
+                m.subscribe((e) => { if (e.type === 'tab-closed') (window.__destroyed = window.__destroyed || []).push(e.tab.id); }); }, 30);
             """)
         page = ctx.new_page()
         page.on("console", lambda m: print("  [console]", m.text[:140]) if m.type == "error" else None)
@@ -447,8 +456,8 @@ def main():
         if run("groups"):
             assert a.native, "run the groups scenario with --native"
             strip = lambda: page.evaluate("""() => ({
-                tabs: [...document.querySelectorAll('.browser-tab')].map(t => ({title: t.querySelector('.tab-title')?.textContent, active: t.classList.contains('active'), grouped: t.classList.contains('in-group')})),
-                chips: [...document.querySelectorAll('.tab-group-chip')].map(c => c.textContent)})""")
+                tabs: [...document.querySelectorAll('.tab-strip .tab')].map(t => ({title: t.querySelector('.tab-title')?.textContent, active: t.classList.contains('active'), grouped: t.classList.contains('grouped')})),
+                chips: [...document.querySelectorAll('.group-chip')].map(c => c.textContent)})""")
             user_msgs = lambda: page.locator(".chat-drawer .msg-user-bubble").all_inner_texts()
             STATE["scenario"] = "multi_working"
             STATE["released"].clear()
@@ -456,7 +465,7 @@ def main():
             page.wait_for_selector(".run-panel", timeout=8000)
             for i, (url, label) in enumerate([("https://www.skyscanner.co.in/", "Skyscanner"), ("https://www.goindigo.in/", "IndiGo"),
                                               ("https://www.kayak.co.in/", "Kayak")]):
-                page.evaluate(f"window.__emitTab('__agent_tab__', {{tabId: 'agent-tab-{i}', url: '{url}', label: '{label}', groupId: 'grp-tab-1'}})")
+                page.evaluate(f"window.__emitTab('__agent_tab__', {{tabId: 'agent-tab-{i}', url: '{url}', label: '{label}'}})")
             time.sleep(0.6)
             s1 = strip()
             print("while working:", s1)
@@ -472,12 +481,12 @@ def main():
             assert len(user_msgs()) == 1, "the group's tabs share one chat"
             shot("groups_after_run")
             # an independent new tab has its own, empty chat
-            page.locator(".add-tab-btn").click()
+            page.locator(".new-tab-btn").click()
             time.sleep(0.8)
             assert user_msgs() == [] and page.locator(".chat-empty").count() == 1
             shot("groups_new_tab")
             # back to the group: its chat is still there
-            page.locator(".browser-tab", has_text="IndiGo").first.click()
+            page.locator(".tab-strip .tab", has_text="IndiGo").first.click()
             time.sleep(0.6)
             assert len(user_msgs()) == 1
             # a link in the answer opens a new tab in the same group
@@ -487,25 +496,20 @@ def main():
             print("after opening a link:", s3)
             assert sum(t["grouped"] for t in s3["tabs"]) == 3 and s3["tabs"][-2]["title"].startswith("goindigo") or True
             shot("groups_link")
-            # reload the app: the first tab's chat comes back from the store
-            page.reload(wait_until="networkidle")
-            open_drawer()
-            time.sleep(1.0)
-            restored = user_msgs()
-            print("after reload:", restored)
-            assert restored == ["Compare morning flights from Bengaluru to Delhi across three sites"]
-            shot("groups_reloaded")
+            # restoring tabs after a restart is the main process's job (TabManager + session file): checked in the
+            # live Electron tests, not here, where a reload starts a fresh browser
         if run("concurrent"):
             assert a.native, "run the concurrent scenario with --native"
-            chips = lambda: page.evaluate("[...document.querySelectorAll('.tab-group-chip')].map(c => c.className.replace('tab-group-chip ', '') + ': ' + c.textContent)")
+            # a busy group shows its state on its chip; a busy single tab shows it as a dot on the tab
+            chips = lambda: page.evaluate("[...document.querySelectorAll('.group-chip, .tab .ai-dot')].map(c => c.className + ': ' + (c.textContent || c.closest('.tab')?.textContent || ''))")
             STATE["scenario"] = "multi_working"   # the multi-agent run waits; a single-agent run finishes on its own
             STATE["released"].clear()
             send("Compare morning flights from Bengaluru to Delhi across three sites", "Multi-agent")
             page.wait_for_selector(".run-panel", timeout=8000)
-            page.evaluate("window.__emitTab('__agent_tab__', {tabId: 'agent-tab-0', url: 'https://www.skyscanner.co.in/', label: 'Skyscanner', groupId: 'grp-tab-1'})")
+            page.evaluate("window.__emitTab('__agent_tab__', {tabId: 'agent-tab-0', url: 'https://www.skyscanner.co.in/', label: 'Skyscanner'})")
             time.sleep(0.5)
             # a second, independent tab: its own chat, and its own task while the first group is still working
-            page.locator(".add-tab-btn").click()
+            page.locator(".new-tab-btn").click()
             time.sleep(0.8)
             assert page.locator(".chat-empty").count() == 1, "the new tab should have its own empty chat"
             print("header while the other tab works:", page.locator(".drawer-context").inner_text())
@@ -513,14 +517,14 @@ def main():
             time.sleep(1.2)
             both = chips()
             print("two tasks at once:", both)
-            assert any("group-working" in c for c in both) and len(both) == 2
+            assert any("ai-working" in c for c in both) and len(both) == 2
             shot("concurrent_two_running")
             idle(40)
             time.sleep(0.6)
             print("after the single task:", chips())
             shot("concurrent_one_done")
             release()
-            page.locator(".browser-tab", has_text="Skyscanner").first.click()
+            page.locator(".tab-strip .tab", has_text="Skyscanner").first.click()
             time.sleep(9)
             print("after the multi-agent run:", chips())
             shot("concurrent_both_done")

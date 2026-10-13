@@ -113,11 +113,12 @@ function GroupChip({ group, title, activity, renaming, onRename, setRenaming, co
 
 function Tab({ tab, active, grouped, groupColor, soloActivity, focusable, command, onDragStart, onDragEnd, dropProps, dropSide, onShowCard, onHideCard, tabRef }) {
   const aiState = soloActivity?.state && AI_STATE[soloActivity.state] ? soloActivity.state : null;
-  const title = tab.title || (tab.url ? tab.url.replace(/^https?:\/\//, '') : 'New Tab');
+  const [iconFailed, setIconFailed] = useState(null); // the favicon URL that failed to load, if any
+  const title = tab.title || (tab.url && /^https?:/.test(tab.url) ? tab.url.replace(/^https?:\/\//, '') : 'New Tab');
   const status = tab.error ? 'error' : tab.isLoading ? 'loading' : 'idle';
   const icon = tab.error ? <AlertTriangle size={13} className="tab-err-icon" />
     : tab.isLoading ? <RotateCw size={12} className="tab-spinner" />
-      : tab.favicon ? <img src={tab.favicon} alt="" className="tab-favicon-img" draggable={false} onError={(e) => { e.currentTarget.style.display = 'none'; }} />
+      : tab.favicon && iconFailed !== tab.favicon ? <img src={tab.favicon} alt="" className="tab-favicon-img" draggable={false} onError={() => setIconFailed(tab.favicon)} />
         : <Globe size={13} className="tab-globe" />;
   return (
     <div

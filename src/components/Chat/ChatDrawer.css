@@ -1,6 +1,6 @@
 /* ==========================================================================
    Assistant drawer
-   Width stays 440px / 92vw: BrowserCanvas uses the same numbers to size the
+   Width stays 440px / 92vw: Chrome/PageArea measures the drawer to size the
    native page view next to the drawer.
 
    One moving part: the breathing amber dot (.status-dot.is-live) marks live work.
