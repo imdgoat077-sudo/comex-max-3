@@ -645,6 +645,7 @@ def parse_key_token(token: str) -> Dict[str, Any]:
 
 
 MAX_KEY_TEXT = 50  # longer text is prose, not game input
+MAX_TEXT_ENTRIES_PER_CALL = 2000  # a block of text: inserted pieces plus Enter/Tab presses (a 200 x 5 table fits)
 
 
 def plan_keys(keys: Sequence[str], text: Optional[str]) -> List[Dict[str, Any]]:
@@ -653,26 +654,36 @@ def plan_keys(keys: Sequence[str], text: Optional[str]) -> List[Dict[str, Any]]:
     Short text is typed as individual key presses, for games and editors that react to key events. Text that is long,
     or characters with no key (rupee sign, accents, curly quotes), is inserted as text instead, a line at a time with
     Enter between the lines: that is how a paragraph gets into an editor such as a rich-text box inside an iframe.
+    A tab character becomes a real Tab press, so rows of tab-separated cells fill a spreadsheet: Tab moves to the next
+    cell, Enter to the next row.
     """
     plan: List[Dict[str, Any]] = []
     if text and len(text) > MAX_KEY_TEXT:
         lines = text.split("\n")
         for i, line in enumerate(lines):
-            if line:
-                plan.append({"insert": line, "token": f"<{len(line)} characters>"})
+            cells = line.split("\t")
+            for j, cell in enumerate(cells):
+                if cell:
+                    plan.append({"insert": cell, "token": f"<{len(cell)} characters>"})
+                if j < len(cells) - 1:
+                    plan.append(parse_key_token("Tab"))
             if i < len(lines) - 1:
                 plan.append(parse_key_token("Enter"))
+        if len(plan) > MAX_TEXT_ENTRIES_PER_CALL:
+            raise PageIOError("validation", f"this text needs {len(plan)} entries; the limit is {MAX_TEXT_ENTRIES_PER_CALL} per call. "
+                                            "Send it in parts.")
     elif text:
         for ch in text:
             try:
                 plan.append(parse_key_token({"\n": "Enter", "\t": "Tab"}.get(ch, ch)))
             except PageIOError:
                 plan.append({"insert": ch, "token": ch})
+    long_text = bool(text and len(text) > MAX_KEY_TEXT)
     for k in keys or []:
         plan.append(parse_key_token(k))
     if not plan:
         raise PageIOError("validation", "give at least one key, or text to type as key presses.")
-    if len(plan) > MAX_KEYS_PER_CALL:
+    if not long_text and len(plan) > MAX_KEYS_PER_CALL:
         raise PageIOError("validation", f"{len(plan)} key presses requested; the limit is {MAX_KEYS_PER_CALL} per call.")
     return plan
 

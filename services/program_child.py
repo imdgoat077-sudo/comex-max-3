@@ -106,6 +106,80 @@ def type_text(text):
     return _call("cdp", method="Input.insertText", params={"text": text})
 
 
+def type_table(rows):
+    """Type a block of cells into a spreadsheet at the selected cell, in one browser operation: cells are separated by
+    Tab and rows by Enter, as a person would type them. rows: a list of rows (lists of values) or of strings."""
+    lines = ["\t".join(str(c) for c in r) if isinstance(r, (list, tuple)) else str(r) for r in rows]
+    return _call("keys", text="\n".join(lines) + "\n")  # the final Enter commits the last cell, as in Sheets
+
+
+# ── Google Sheets ────────────────────────────────────────────────────────────────────────────────
+def sheets_read(gid=None, tries=6):
+    """Google Sheets only: the current sheet's cells as a list of rows of strings, read from the sheet's own data
+    (Google's CSV view of the saved document, fetched from inside the page with your session), not from the screen.
+    Sheets saves a moment after typing, so it retries briefly while the data is still empty."""
+    expr = ("(async () => { const m = location.pathname.match(/\\/spreadsheets\\/d\\/([^/]+)/);"
+            " if (!m) return {error: 'this tab is not a Google Sheets document'};"
+            " const gid = %s || new URLSearchParams(location.hash.slice(1)).get('gid') || '0';"
+            " const r = await fetch('/spreadsheets/d/' + m[1] + '/gviz/tq?tqx=out:csv&headers=0&gid=' + gid, {credentials: 'include'});"
+            " return {status: r.status, text: await r.text()}; })()") % (json.dumps(str(gid)) if gid is not None else "null")
+    import csv
+    import io
+    rows = []
+    for attempt in range(max(1, int(tries))):
+        d = js(expr, timeout_ms=15000)
+        if not isinstance(d, dict) or d.get("error"):
+            raise ComexError((d or {}).get("error") or "could not read the sheet")
+        if d.get("status") != 200:
+            raise ComexError("the sheet's data could not be read (HTTP %s)" % d.get("status"))
+        rows = [r for r in csv.reader(io.StringIO(d.get("text") or ""))]
+        if any(any(c.strip() for c in r) for r in rows):
+            break
+        time.sleep(1.0)
+    return rows
+
+
+# ── ported from browser-harness (https://github.com/browser-use/browser-harness), adapted to Comex ───────────────
+# MIT License. Copyright (c) 2026 Browser Use. Permission is hereby granted, free of charge, to any person obtaining a
+# copy of this software and associated documentation files (the "Software"), to deal in the Software without
+# restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense,
+# and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the
+# following conditions: The above copyright notice and this permission notice shall be included in all copies or
+# substantial portions of the Software. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+# NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+# SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+# Changes: every operation goes through the Comex service (keys, page script) instead of a direct CDP connection.
+_KC = {"Enter": 13, "Tab": 9, "Escape": 27, "Backspace": 8, " ": 32, "ArrowLeft": 37, "ArrowUp": 38, "ArrowRight": 39,
+       "ArrowDown": 40}
+
+
+def fill_input(selector, text, clear_first=True, timeout=0.0):
+    """Fill a framework-managed input (React controlled, Vue v-model): focus it, clear it, type with real key events,
+    then fire input and change events so the framework sees the new value."""
+    if timeout > 0 and not wait_for_element(selector, timeout=timeout):
+        raise ComexError("fill_input: element not found: %r" % selector)
+    if not js("(()=>{const e=document.querySelector(%s); if(!e) return false; e.focus(); return true;})()" % json.dumps(selector)):
+        raise ComexError("fill_input: element not found: %r" % selector)
+    if clear_first:
+        press_key("ControlOrMeta+a")
+        press_key("Backspace")
+    if text:
+        type_keys(text)
+    js("(()=>{const e=document.querySelector(%s); if(!e) return; e.dispatchEvent(new Event('input',{bubbles:true}));"
+       " e.dispatchEvent(new Event('change',{bubbles:true}));})()" % json.dumps(selector))
+
+
+def dispatch_key(selector, key="Enter", event="keypress"):
+    """Dispatch a DOM KeyboardEvent on the matched element, for sites that react to synthetic key events on an
+    element more reliably than to real key input."""
+    kc = _KC.get(key, ord(key) if len(key) == 1 else 0)
+    js("(()=>{const e=document.querySelector(%s); if(e){e.focus(); e.dispatchEvent(new KeyboardEvent(%s,{key:%s,code:%s,"
+       "keyCode:%d,which:%d,bubbles:true}));}})()" % (json.dumps(selector), json.dumps(event), json.dumps(key), json.dumps(key), kc, kc))
+# ── end of the browser-harness port ───────────────────────────────────────────────────────────────────────────
+
+
 def scroll(x=None, y=None, dy=300, dx=0):
     """Mouse-wheel scroll at a point. Positive dy scrolls down."""
     return _call("scroll", x=x, y=y, delta_y=dy, delta_x=dx)
@@ -155,8 +229,9 @@ def cdp(method, **params):
 
 
 _EXPORTS = ["ComexError", "js", "read_js", "page_info", "viewport", "center_of", "click_at_xy", "mouse_move", "drag", "press_key",
-            "type_keys", "type_text", "scroll", "select_option", "goto_url", "wait", "wait_for_load", "wait_for_element",
-            "wait_for_text", "capture_screenshot", "cdp", "json", "time", "os"]
+            "type_keys", "type_text", "type_table", "sheets_read", "fill_input", "dispatch_key", "scroll", "select_option",
+            "goto_url", "wait", "wait_for_load", "wait_for_element", "wait_for_text", "capture_screenshot", "cdp", "json",
+            "time", "os"]
 
 
 def main():

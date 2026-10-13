@@ -767,6 +767,7 @@ Actions on websites (booking, cart, forms, posting):
 Choosing how to work on a page (decide from evidence; the semantic path above is the fast default):
 - Tables and long lists of records: use browser_read_table. If it says COMPLETE: NO, change the page size (browser_select) or go to the next page and read again. Never report a partial table as the whole table.
 - Games, boards, drawing apps, maps and canvases (browser_inspect shows few useful elements, or browser_observe says visual or mixed): read the state with browser_evaluate (class names, aria-labels, element rectangles) or look with browser_screenshot; act with browser_sequence (click_at / drag / keys steps) and put a postcondition on the last step that proves the outcome (for example text_contains, or js_true with a read-only expression): the action and its check then cost one call. Use browser_keys / browser_pointer alone only to explore. A tool call that returns is not proof that the page did what you intended, so before saying you are done make sure a postcondition or a read of the state confirmed it.
+- Many similar or computed operations (a block of spreadsheet cells, several shapes, a game loop, data you read and then act on): do them in ONE call instead of one tool call each. A block of cells: select the first cell, then browser_keys(text=...) with cells separated by \\t and rows by \\n, ending with \\n (that commits the last cell). Anything with logic (loops, computing values, reacting to what the page shows): browser_program, and end the program by reading the result back (for Google Sheets, sheets_read()) and printing it. Never report cells or drawings as done before such a read-back confirms them.
 - Coordinates: from a screenshot, pass its screenshot_id. From rectangles read with browser_evaluate, use CSS viewport pixels: a board square or a button is the centre of its rectangle. If a pointer call says the screenshot is stale, take a new one.
 - Wait on state, not time: browser_wait with a condition.
 
@@ -1915,7 +1916,7 @@ ADD "postconditions" to verify an outcome inside the same call, e.g. {"action": 
 
     @tool
     async def browser_keys(keys: Optional[list[str]] = None, text: Optional[str] = None) -> str:
-        """Press keyboard keys in whatever has focus. `keys`: names like "Enter", "Escape", "Tab", "ArrowLeft", "Backspace", single characters "a", or chords "Control+a", "Shift+Tab", "ControlOrMeta+z". `text`: short text is typed as individual key presses (for games and editors that react to key events, e.g. guessing a word); long text, or characters with no key such as ₹ or accents, is inserted as text, a line at a time. For ordinary text fields use browser_type. To fill an editor that browser_type cannot reach (for example a rich-text box inside an iframe): click into it with browser_pointer, then call browser_keys(text=...). Reports whether the page changed."""
+        """Press keyboard keys in whatever has focus. `keys`: names like "Enter", "Escape", "Tab", "ArrowLeft", "Backspace", single characters "a", or chords "Control+a", "Shift+Tab", "ControlOrMeta+z". `text`: short text is typed as individual key presses (for games and editors that react to key events, e.g. guessing a word); long text, or characters with no key such as ₹ or accents, is inserted as text, a line at a time. In text, a tab character presses Tab and a newline presses Enter: to fill a spreadsheet block, select its first cell and send all rows in ONE call, cells separated by \\t and rows by \\n, ending with \\n so the last cell is committed. For ordinary text fields use browser_type. To fill an editor that browser_type cannot reach (for example a rich-text box inside an iframe): click into it with browser_pointer, then call browser_keys(text=...). Reports whether the page changed."""
         if (err := _need_service("browser_keys")):
             return err
         res = await _svc.press_keys(_svc_ctx, keys=keys or [], text=text)
@@ -1952,7 +1953,19 @@ ADD "postconditions" to verify an outcome inside the same call, e.g. {"action": 
             msg += f" to ({d['to']['x']}, {d['to']['y']}) on {_who(d['to'].get('target'))}"
         return msg + f". Page changed: {'yes' if d.get('page_changed') else 'no'}."
 
-    return [
+    @tool
+    async def browser_program(code: str, timeout_s: int = 120) -> str:
+        """Run a Python program that drives THIS tab in one call: for many similar or computed operations that would take many tool calls (fill a block of spreadsheet cells, draw several shapes, play a game loop, read data and act on it). Helpers already defined: js(expr) runs page JavaScript and returns its value; read_js(expr) read-only; click_at_xy(x, y), drag(x1, y1, x2, y2), mouse_move(x, y); press_key('Enter' | 'ControlOrMeta+a'), type_keys(text) (tabs become Tab presses, newlines Enter), type_text(text) inserts into the focused field; type_table(rows) types a block of cells (rows of values) at the selected spreadsheet cell; fill_input(selector, text) for framework inputs; dispatch_key(selector, key); center_of(selector) -> (x, y); scroll(x, y, dy); select_option(selector, value); goto_url(url); wait(s), wait_for_load(), wait_for_element(selector), wait_for_text(text); capture_screenshot() -> file path; page_info(); sheets_read() -> the current Google Sheet's saved cells as rows; ComexError on a refused operation. Coordinates are CSS viewport pixels. Standard-library Python only, in a sandbox: it can read and write files only in its own workspace folder, cannot start processes or open network connections, and reaches only this tab. End the program by READING BACK the result (for a sheet: sheets_read() and compare) and print what you found; the printed output is what you get back."""
+        if (err := _need_service("browser_program")):
+            return err
+        from services.program_runtime import ProgramRunner
+        res = await ProgramRunner(_svc, _svc_ctx).run(code, timeout_s=timeout_s)
+        text = res.to_text()
+        _record_call("browser_program", {"code": code[:2000], "timeout_s": timeout_s}, text[:1500], res.ok)
+        view = await _page_view_after(True)
+        return text + (f"\n{view}" if view else "")
+
+    tools = [
         browser_click,
         browser_type,
         browser_navigate,
@@ -1970,6 +1983,10 @@ ADD "postconditions" to verify an outcome inside the same call, e.g. {"action": 
         browser_keys,
         browser_pointer,
     ]
+    from services.program_runtime import programs_enabled, sandbox_status
+    if programs_enabled() and sandbox_status()[0]:
+        tools.append(browser_program)  # offered only where the OS sandbox is in place and passed its self-test
+    return tools
 
 
 PREFETCH_MAX_CHARS = int(os.getenv("COMEX_PREFETCH_MAX_CHARS", "5000"))
