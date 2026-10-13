@@ -68,9 +68,9 @@ class AgentGraphStore:
         with self._lock:
             run_migrations(self.conn)
             if unclean:
-                self._rebuild_fts_indexes()
+                self._rebuild_fts_indexes("the last run did not shut down cleanly")
 
-    def _rebuild_fts_indexes(self) -> None:
+    def _rebuild_fts_indexes(self, reason: str = "repair requested") -> None:
         """
         After an unclean exit Kuzu has just replayed its write-ahead log, which leaves the full-text indexes unsafe: updating
         an indexed row would crash the process. Dropping and recreating every full-text index repairs that (tested on
@@ -86,8 +86,7 @@ class AgentGraphStore:
                 dropped += 1
         run_migrations(self.conn)  # recreates the full-text indexes
         self.conn.execute("CHECKPOINT")
-        logger.warning("Graph memory: the last run did not shut down cleanly; rebuilt %d full-text indexes in %.1f s",
-                       dropped, time.perf_counter() - t0)
+        logger.warning("Graph memory: %s; rebuilt %d full-text indexes in %.1f s", reason, dropped, time.perf_counter() - t0)
 
     def close(self) -> None:
         """Close cleanly (Kuzu checkpoints on close). Safe to call twice."""
