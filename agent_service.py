@@ -1347,7 +1347,38 @@ def _resolve_and_verify_tool_target(
     return target_id, ws_url, None
 
 
-_HARNESS_LOCK = asyncio.Lock()
+# Each harness daemon holds one "current tab", so a call needs a daemon to itself. A small pool lets agents run side by side;
+# every call re-selects its own tab first, so any free daemon can serve any agent. ponytail: 8 = main agent + 4 workers + 4 helpers
+# (and they persist between runs); if more than 8 calls overlap, the extra ones wait for a free slot.
+_HARNESS_SLOTS: asyncio.Queue = asyncio.Queue()
+for _i in range(8):
+    _HARNESS_SLOTS.put_nowait(os.path.expanduser(f"~/.comex/harness/slot{_i}"))
+
+# defined at the start of every harness call, so agents have a fast way to open a page
+_HARNESS_HELPERS = """
+def goto_fast(url, min_chars=300, limit=12):
+    import time as _tm
+    t = _tm.perf_counter()
+    origin = js("performance.timeOrigin")
+    cdp("Page.navigate", url=url)
+    last, since = -1, None
+    while _tm.perf_counter() - t < limit:
+        _tm.sleep(0.15)
+        try:
+            rs, n, o = js("[document.readyState, document.body ? document.body.innerText.length : 0, performance.timeOrigin].join('|')").split('|')
+            n = int(n)
+        except Exception:
+            continue
+        if float(o) == origin or rs == "loading" or n < min_chars:
+            last = -1
+            continue
+        now = _tm.perf_counter()
+        if n == last and now - since >= 0.3:
+            break
+        if n != last:
+            last, since = n, now
+    return page_info()
+"""
 
 
 def _build_browser_tools(
@@ -1966,7 +1997,7 @@ ADD "postconditions" to verify an outcome inside the same call, e.g. {"action": 
 
     @tool
     async def run_browser_harness(code: str, timeout_s: int = 90) -> str:
-        """YOUR MAIN BROWSING TOOL. Run Python with the real browser-harness (raw Chrome DevTools Protocol, unrestricted) on YOUR tab. Use it to open pages, read them, click, type, scroll, fill forms and do any multi-step or computed work in ONE call. Every call starts already attached to your own tab; print() what you want to see (stdout is returned). Helpers are pre-imported: goto_url(url), wait_for_load(), page_info(), js(expr) (run page JavaScript, returns its value), cdp("Domain.method", **params) (raw CDP, e.g. cdp("Accessibility.getFullAXTree")["nodes"] to find elements, cdp("DOM.getBoxModel", backendNodeId=n) for coordinates), click_at_xy(x, y), type_text(text), press_key(key), scroll(x, y, dy), capture_screenshot() -> file path, wait_for_element(selector), wait_for_network_idle(). Plain Python (loops, conditions, json, re) works. Do not call new_tab()/switch_tab() or open other tabs: stay on your own tab. After acting, print a read-back of the page state that proves it worked."""
+        """YOUR MAIN BROWSING TOOL. Run Python with the real browser-harness (raw Chrome DevTools Protocol, unrestricted) on YOUR tab. Use it to open pages, read them, click, type, scroll, fill forms and do any multi-step or computed work in ONE call. Every call starts already attached to your own tab; print() what you want to see (stdout is returned). Helpers are pre-imported: goto_fast(url) (opens a page and returns its page_info() as soon as the text is readable, about 1 to 3 s; ALWAYS prefer it to goto_url + wait_for_load, which waits 3 to 12 s for every image and tracker; lazily loaded lists may need a scroll afterwards), goto_url(url), wait_for_load(), page_info(), js(expr) (run page JavaScript, returns its value), cdp("Domain.method", **params) (raw CDP, e.g. cdp("Accessibility.getFullAXTree")["nodes"] to find elements, cdp("DOM.getBoxModel", backendNodeId=n) for coordinates), click_at_xy(x, y), type_text(text), press_key(key), scroll(x, y, dy), capture_screenshot() -> file path, wait_for_element(selector), wait_for_network_idle(). Plain Python (loops, conditions, json, re) works. Do not call new_tab()/switch_tab() or open other tabs: stay on your own tab. After acting, print a read-back of the page state that proves it worked."""
         import shutil
         if (err := _need_service("run_browser_harness")):
             return err
@@ -1980,20 +2011,21 @@ ADD "postconditions" to verify an outcome inside the same call, e.g. {"action": 
         timeout = float(max(5, min(int(timeout_s), 300)))
         if (deadline := getattr(_svc_ctx, "deadline_mono", None)):
             timeout = max(1.0, min(timeout, deadline - time.monotonic()))
-        # the one shared daemon is told which tab is "current" at the start of every call, so agents never act on each other's tabs
+        # the daemon is told which tab is "current" at the start of every call, so agents never act on each other's tabs
         # (the daemon also prefixes that tab's title with a horse emoji; that is browser-harness's own marker)
         script = (f"from browser_harness import helpers as _h; _t = {target_id!r}; _h._send({{'meta': 'set_session', "
                   "'session_id': cdp('Target.attachToTarget', targetId=_t, flatten=True)['sessionId'], 'target_id': _t})\n"
-                  f"exec(compile({code!r}, '<harness>', 'exec'), globals())\n")
+                  + _HARNESS_HELPERS + f"exec(compile({code!r}, '<harness>', 'exec'), globals())\n")
         env = {k: v for k, v in os.environ.items() if not re.search(r"KEY|TOKEN|SECRET|PASSWORD", k, re.I)}
         env["BH_UPDATE_CHECK"] = "0"
         env["BU_CDP_URL"] = default_cdp_url if str(default_cdp_url).startswith("http") else CDP_URL
-        # Comex's own harness daemon: a separate socket directory, so a daemon left over from other browser work (attached to
-        # another browser, ignoring BU_CDP_URL) is never reused, and no extra "dedicated" tab is opened as it would for a named daemon
-        env["BH_RUNTIME_DIR"] = env["BH_TMP_DIR"] = os.path.expanduser("~/.comex/harness")
+        # Comex's own harness daemons: separate socket directories (one per pool slot), so a daemon left over from other browser
+        # work (attached to another browser, ignoring BU_CDP_URL) is never reused, and no extra "dedicated" tab is opened as it
+        # would be for a named daemon
         out, ok = "", False
-        # ponytail: one lock around the shared harness daemon (it holds a single current tab); per-agent daemons if parallel agents wait on it
-        async with _HARNESS_LOCK:
+        slot = await _HARNESS_SLOTS.get()
+        env["BH_RUNTIME_DIR"] = env["BH_TMP_DIR"] = slot
+        try:
             proc = await asyncio.create_subprocess_exec(bh, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                                                         stderr=asyncio.subprocess.STDOUT, env=env)
             try:
@@ -2007,6 +2039,8 @@ ADD "postconditions" to verify an outcome inside the same call, e.g. {"action": 
             except BaseException:
                 proc.kill()
                 raise
+        finally:
+            _HARNESS_SLOTS.put_nowait(slot)
         if len(out) > 8000:
             out = out[:5000] + f"\n... [{len(out) - 8000} characters cut] ...\n" + out[-3000:]
         _record_call("run_browser_harness", {"code": code[:2000]}, out, ok)

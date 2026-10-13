@@ -140,3 +140,19 @@ async def test_harness_runs_pinned_to_the_agents_own_tab_with_secrets_removed(tm
     assert failed.startswith("Error:") and "boom" in failed, "a crashed program must count as a failed tool call"
     svc.tab_target = AsyncMock(return_value=ToolResult.fail(ToolErrorCode.OPERATION_FAILED, "no tab", retryable=False))
     assert "no tab" in await harness().ainvoke({"code": "print(1)"}), "no tab, no harness"
+
+
+async def test_harness_calls_from_different_agents_run_side_by_side_on_separate_connections(tmp_path, monkeypatch):
+    import asyncio, time
+    stub = tmp_path / "browser-harness"
+    stub.write_text("#!/bin/sh\ncat >/dev/null\nsleep 0.8\necho $BH_RUNTIME_DIR\n")
+    stub.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+    svc, ctx = MagicMock(), MagicMock(deadline_mono=None)
+    svc.tab_target = AsyncMock(return_value=ToolResult.ok(data={"target_id": "TAB"}))
+    harness = {t.name: t for t in A._build_browser_tools(_svc=svc, _svc_ctx=ctx, tab_id="active_tab", step_ref={"value": 0})}["run_browser_harness"]
+    t0 = time.monotonic()
+    a, b = await asyncio.gather(harness.ainvoke({"code": "print(1)"}), harness.ainvoke({"code": "print(2)"}))
+    assert time.monotonic() - t0 < 1.4, "two agents' calls must not wait for each other"
+    assert a.strip() != b.strip() and "slot" in a and "slot" in b, "each call gets its own harness connection"
+    compile(A._HARNESS_HELPERS, "<helpers>", "exec")
