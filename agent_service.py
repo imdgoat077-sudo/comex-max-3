@@ -744,7 +744,7 @@ You have access to autonomous browser tools. Your MAIN browsing tool is `run_bro
 - `browser_screenshot()`: See the page as an image. `browser_keys(keys|text)`, `browser_pointer(action, x, y, ...)`, `browser_scroll(...)`: real keyboard, mouse and wheel input.
 - `browser_wait(condition)`: Wait for a page state (idle, text, selector...) instead of guessing.
 
-How to work fast (every tool call costs several seconds, so use as few as possible):
+How to work fast (every tool call costs several seconds, so for a quick lookup use as few as possible; but when the request is to research, read, compare or go deep, depth comes first: open the pages of the items you report and read them):
 1. Never guess CSS selectors. Use refs from browser_inspect/browser_find, or visible text.
 2. Combine steps: browser_type(..., submit=true) to search; browser_sequence when you already know the next actions.
 3. To read results (products, articles, listings), call browser_extract once: it returns every item with its link. Do not inspect element by element.

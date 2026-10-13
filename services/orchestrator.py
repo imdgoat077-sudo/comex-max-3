@@ -257,7 +257,8 @@ How to split:
   a specific sub-topic. For shopping, one store or one product each. Each package may use several sources.
 - No two packages may search for the same thing. If facets would overlap, merge them.
 - Use as few packages as the request needs (1 to {max_tasks}). If the request is simple or not genuinely
-  separable, return exactly 1 package.
+  separable, return exactly 1 package. But for research that is broad or asks for depth ("deep research",
+  "read every", "all", "thorough", a whole field or topic), use all {max_tasks} packages, one per major facet.
 - Never list individual items (papers, products) for an agent to look up one by one, unless the user named
   them. Agents discover items through searches and result lists.
 - Packages only gather information; they never change anything on a website (no add to cart, buy, sign in,
@@ -451,7 +452,7 @@ def decompose_request_into_tasks(user_request: str) -> List[OrchestratorTask]:
 
 WORKER_REPLY_FORMAT = """Write your final reply in exactly this structure (it is the ONLY thing the orchestrator receives):
 ### Findings
-- [Title or name](link) | key facts you were asked to collect | evidence: what the page states that supports it | relevance: why it answers your objective
+- [Title or name](link) | key facts you were asked to collect | evidence: what the page states that supports it | relevance: why it answers your objective | read: "full page" (you opened and read its own page) or "listing only" (only a search result, snippet or abstract)
 ### Coverage
 - what you searched (sites and queries) and roughly how many results you reviewed
 ### Limitations
@@ -519,6 +520,11 @@ def build_worker_brief(user_request: str, task: OrchestratorTask, all_tasks: Lis
         f"- {GROUNDING_RULE}",
         "- If a page contradicts something said earlier in the conversation, report both in Limitations: what was said "
         "before and what the page shows now.",
+        "- DEPTH: open the own page of every item you report (for a paper: its abstract page, then its introduction and "
+        "results; for a product: its product page) and take the facts from there, not from search snippets. Cover at "
+        "least 5 items for your objective (all that exist if fewer). Use more than one kind of source (a preprint or "
+        "publisher site, a venue or review site, a scholarly index); if a site blocks you, name it in Limitations and "
+        "try another. Mark each item \"full page\" or \"listing only\" truthfully.",
         "- You have a generous budget of browser actions and time. Take the steps you need and finish when every "
         "fact you were asked for was read from a page; quality and relevance matter more than count.",
         "- Only gather information: do not add to cart, buy, sign in, or submit forms. If a site blocks you, say so.",
@@ -632,6 +638,8 @@ Write the final reply to the user:
    a "typical" value, and drop any such value an agent gave without a page to back it.
 8. If a finding contradicts what the earlier conversation said (shown before the findings, when there is one), say so
    plainly: what was said before, what the page shows now, and which is current.
+9. A link for every item. Say how deeply each was read ONLY from the agents' "read" labels: never upgrade "listing
+   only" to a full read, and never state that a site was visited unless it is in an agent's pages visited or report.
 Use markdown with links."""
 
 
