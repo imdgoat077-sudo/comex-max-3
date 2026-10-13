@@ -135,5 +135,8 @@ async def test_harness_runs_pinned_to_the_agents_own_tab_with_secrets_removed(tm
     out = await harness().ainvoke({"code": "print(page_info())"})
     assert "TAB123" in out and "print(page_info())" in out, "the code runs attached to the agent's own tab"
     assert "ROUTER_API_KEY=unset" in out and "sk-secret" not in out
+    stub.write_text("#!/bin/sh\necho boom; exit 3\n")
+    failed = await harness().ainvoke({"code": "raise SystemExit"})
+    assert failed.startswith("Error:") and "boom" in failed, "a crashed program must count as a failed tool call"
     svc.tab_target = AsyncMock(return_value=ToolResult.fail(ToolErrorCode.OPERATION_FAILED, "no tab", retryable=False))
     assert "no tab" in await harness().ainvoke({"code": "print(1)"}), "no tab, no harness"

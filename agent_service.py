@@ -2000,7 +2000,7 @@ ADD "postconditions" to verify an outcome inside the same call, e.g. {"action": 
                 raw, _ = await asyncio.wait_for(proc.communicate(script.encode()), timeout=timeout)
                 out, ok = raw.decode(errors="replace").strip(), proc.returncode == 0
                 if not ok:
-                    out += f"\n[browser-harness exited with code {proc.returncode}]"
+                    out = f"Error: the harness code failed (exit code {proc.returncode}).\n{out}"
             except asyncio.TimeoutError:
                 proc.kill()
                 out = f"Error: the harness code did not finish within {timeout:.0f}s and was stopped. Work it already did on the page stays done."
