@@ -65,7 +65,7 @@ LLM_TIMEOUT_S = 60.0
 LLM_MAX_RETRIES = 1
 
 # Research-worker limits, enforced in execute_agent_loop (not just requested in the prompt).
-WORKER_MAX_TOOL_CALLS = int(os.getenv("COMEX_WORKER_MAX_TOOL_CALLS", "10"))
+WORKER_MAX_TOOL_CALLS = int(os.getenv("COMEX_WORKER_MAX_TOOL_CALLS", "80"))
 # Browsing stops this long before a worker's deadline so its final answer still fits in the time limit.
 WORKER_WRAP_UP_MARGIN_S = 15.0
 
@@ -3710,7 +3710,7 @@ def make_worker_task_fn(brief: str, inbox: Optional[asyncio.Queue] = None):
 
 
 MAX_HELPER_AGENTS = 4
-HELPER_DEADLINE_S = 180.0
+HELPER_DEADLINE_S = 900.0
 
 
 class HelperAgentManager:

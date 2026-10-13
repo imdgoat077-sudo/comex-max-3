@@ -79,7 +79,7 @@ def test_worker_brief_is_a_precise_non_overlapping_work_package():
     assert "Find papers introducing multi-agent orchestration frameworks" in owned
     assert "survey" not in owned.lower()
     # Budget and structured output contract
-    assert "limited number of browser actions" in brief
+    assert "generous budget of browser actions" in brief
     assert "### Findings" in brief and "### Coverage" in brief and "### Limitations" in brief
 
 

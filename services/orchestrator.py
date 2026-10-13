@@ -221,8 +221,8 @@ def validate_dependency_graph(tasks: Dict[str, OrchestratorTask]) -> None:
             _dfs(tid, [])
 
 
-STRAGGLER_GRACE_FACTOR = float(os.getenv("COMEX_STRAGGLER_GRACE_FACTOR", "0.4"))
-STRAGGLER_MIN_GRACE_S = float(os.getenv("COMEX_STRAGGLER_MIN_GRACE_S", "8"))
+STRAGGLER_GRACE_FACTOR = float(os.getenv("COMEX_STRAGGLER_GRACE_FACTOR", "2.0"))
+STRAGGLER_MIN_GRACE_S = float(os.getenv("COMEX_STRAGGLER_MIN_GRACE_S", "120"))
 
 
 def _safe_id(raw: str) -> str:
@@ -242,7 +242,7 @@ def _single_task_fallback(user_request: str) -> List[OrchestratorTask]:
             id="task_main",
             description=clean_req,
             dependencies=[],
-            deadline_seconds=90.0,
+            deadline_seconds=600.0,
             requires_browser=True,
         ),
     ]
@@ -299,10 +299,10 @@ Use subtasks plus follow_up_action instead only when options must first be compa
 
 MAX_READ_URLS = 3
 # Browser actions a worker may add after its pages were read for it (extra navigations cost ~6 s of model time each)
-PREFETCH_FOLLOWUP_ACTIONS = int(os.getenv("COMEX_PREFETCH_FOLLOWUP_ACTIONS", "3"))
+PREFETCH_FOLLOWUP_ACTIONS = int(os.getenv("COMEX_PREFETCH_FOLLOWUP_ACTIONS", "40"))
 # An agent that performs an action (booking, cart, forms) walks a multi-step flow, so it gets more room than a researcher
-ACTION_MAX_TOOL_CALLS = int(os.getenv("COMEX_ACTION_MAX_TOOL_CALLS", "25"))
-ACTION_DEADLINE_S = float(os.getenv("COMEX_ACTION_DEADLINE_S", "300"))
+ACTION_MAX_TOOL_CALLS = int(os.getenv("COMEX_ACTION_MAX_TOOL_CALLS", "120"))
+ACTION_DEADLINE_S = float(os.getenv("COMEX_ACTION_DEADLINE_S", "1200"))
 
 
 def _clean_read_urls(raw: Any, seen: Set[str]) -> List[str]:
@@ -396,7 +396,7 @@ def _parse_decomposition_response(raw_text: str, max_tasks: int) -> Optional[Run
                 id=tid,
                 description=objective,
                 dependencies=[],
-                deadline_seconds=90.0,
+                deadline_seconds=600.0,
                 requires_browser=True,
                 # the worker's tab opens on its first page to read, so nothing is navigated twice
                 url=read_urls[0] if read_urls else start_url,
@@ -510,16 +510,17 @@ def build_worker_brief(user_request: str, task: OrchestratorTask, all_tasks: Lis
         "",
         "HOW TO WORK:",
         "- Prefer authoritative sources (official sites, publishers, peer-reviewed venues, arXiv) over blogs and aggregators.",
-        "- Read result lists, not item pages: one browser_extract on a results page returns every item and its link. "
-        "Open an individual page only when a fact you must collect is missing from the list. Combine several pages "
-        "into ONE browser_sequence call (navigate, extract, navigate, extract) instead of one call per page.",
+        "- Start from result lists: one browser_extract on a results page returns every item and its link. Then open "
+        "the page of every item you report to collect what the list lacks (review counts, full specifications, exact "
+        "price). Combine several pages into ONE browser_sequence call (navigate, extract, navigate, extract) "
+        "instead of one call per page.",
         "- Memory shown to you (earlier findings, lessons for a site) is a hint about where to look and what to avoid, "
         "not a source: report only facts you saw on a page in this run, and mark anything unverified as such.",
         f"- {GROUNDING_RULE}",
         "- If a page contradicts something said earlier in the conversation, report both in Limitations: what was said "
         "before and what the page shows now.",
-        "- You have a limited number of browser actions and a time limit. Stop as soon as you have strong results "
-        "for your objective; quality and relevance matter more than count.",
+        "- You have a generous budget of browser actions and time. Take the steps you need and finish when every "
+        "fact you were asked for was read from a page; quality and relevance matter more than count.",
         "- Only gather information: do not add to cart, buy, sign in, or submit forms. If a site blocks you, say so.",
         "",
         WORKER_REPLY_FORMAT,
