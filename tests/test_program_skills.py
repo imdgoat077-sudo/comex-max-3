@@ -103,65 +103,6 @@ async def rig(lab):  # noqa: F811
     _GLOBAL_SESSIONS.clear()
 
 
-def _tools(rig, ctx, store, task="fill the multiplication table"):
-    import agent_service as A
-    return {t.name: t for t in A._build_browser_tools(_svc=rig.service, _svc_ctx=ctx, active_graph_store=store, task_text=task)}
-
-
-FILL = """
-def fill_column(rows):
-    x, y = center_of('td')
-    click_at_xy(x - 40, y)
-    type_table(rows)
-"""
-ROWS = [[f"3 x {i}", str(3 * i)] for i in range(1, 11)]
-CHECK = {"type": "js_equals", "expression": "sheetValues(10, 2)", "expected": ROWS}
-
-
-@needs_browser
-async def test_a_checked_program_can_be_saved_and_reused_and_reuse_is_credited_by_its_check(rig, store):
-    await rig.open("sheet.html")
-    ctx = rig.ctx()
-    tools = _tools(rig, ctx, store)
-    out = await tools["browser_program"].ainvoke({"code": FILL + f"fill_column({ROWS!r})\nprint('typed')", "check": CHECK})
-    assert "Check by Comex: PASSED" in out and "Run id: prog-1" in out, out
-    saved = await tools["save_program_skill"].ainvoke({"run_id": "prog-1", "name": "fill column", "description": "Type rows into a sheet"})
-    assert "Saved program skill" in saved, saved
-    sk = store.find_skills_for_domain("127.0.0.1")[0]
-    assert sk["kind"] == "program" and sk["status"] == "probation" and "fill the multiplication table" in sk["task"]
-    assert "def fill_column" in sk["code_snippet"] and "fill_column([" not in sk["code_snippet"]  # definitions only
-
-    # a later task on the same site reuses it by name; only its passed check credits it
-    await rig.open("sheet.html")
-    ctx2 = rig.ctx()
-    later = _tools(rig, ctx2, store, task="another table")
-    out = await later["browser_program"].ainvoke({"code": f"fill_column({ROWS!r})", "skills": ["fill column"], "check": CHECK})
-    assert "PASSED" in out, out
-    assert store.find_skills_for_domain("127.0.0.1")[0]["status"] == "active"
-
-    # a run whose check fails debits the skill, even though the program itself exited without an error
-    await rig.open("sheet.html")
-    bad = _tools(rig, rig.ctx(), store, task="wrong table")
-    out = await bad["browser_program"].ainvoke({"code": "fill_column([['wrong', '1']])", "skills": ["fill column"], "check": CHECK})
-    assert "program finished" in out and "Check by Comex: FAILED" in out, out
-    assert store.find_skills_for_domain("127.0.0.1")[0]["failure_count"] == 1
-
-
-@needs_browser
-async def test_unchecked_or_failed_programs_cannot_become_skills(rig, store):
-    await rig.open("sheet.html")
-    tools = _tools(rig, rig.ctx(), store)
-    out = await tools["browser_program"].ainvoke({"code": "print('done, trust me')"})
-    assert "unverified" in out and "Run id" not in out
-    refused = await tools["save_program_skill"].ainvoke({"run_id": "prog-1", "name": "x", "description": "y"})
-    assert "cannot be saved" in refused
-    out = await tools["browser_program"].ainvoke({"code": "print('done, trust me')", "check": CHECK})
-    assert "FAILED" in out
-    assert "cannot be saved" in await tools["save_program_skill"].ainvoke({"run_id": "prog-2", "name": "x", "description": "y"})
-    assert store.list_skills() == []
-    assert "not run" in await tools["browser_program"].ainvoke({"code": "print(1)", "skills": ["no such skill"]})
-
-
 def test_a_skill_keeps_only_definitions_so_loading_it_repeats_nothing():
     """Found live: a saved skill ended with its own call, so reusing it typed the old table again first."""
     from services.program_runtime import skill_definitions

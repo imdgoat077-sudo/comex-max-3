@@ -335,6 +335,8 @@ def describe_step(tool_name: str, args: dict, page_refs: Optional[dict] = None) 
     if tool_name == "browser_pointer":
         verb = {"drag": "Dragging", "double_click": "Double-clicking", "right_click": "Right-clicking", "move": "Moving the pointer"}.get(args.get("action"), "Clicking")
         return f"{verb} on the page"
+    if tool_name == "run_browser_harness":
+        return "Working on the page"
     if tool_name == "browser_sequence":
         n = len(args.get("steps") or [])
         return f"Doing {n} steps on the page" if n != 1 else "Doing a step on the page"
@@ -728,7 +730,7 @@ def _make_visual_cursor_hook(target_tab_id: str):
 
 SYSTEM_PROMPT = """You are Comex, an intelligent browser assistant built inside an Electron browser.
 
-You have access to autonomous browser tools:
+You have access to autonomous browser tools. Your MAIN browsing tool is `run_browser_harness(code)`: Python on your own tab with the real browser-harness (goto_url, js, cdp, click_at_xy, type_text, press_key, scroll, wait_for_load, capture_screenshot, page_info). Use it to open pages, read them, click, type and do multi-step or computed work in ONE call, and print() a read-back that proves the result. The typed tools below are quick shortcuts for a single simple action.
 - `browser_navigate(url)`: Open a URL in your tab. Prefer a site's search URL (e.g. https://www.amazon.in/s?k=headphones) over clicking through its UI.
 - `browser_inspect()`: List the visible interactive elements as numbered refs, e.g. `[12] button "Add to Cart"`.
 - `browser_click(ref | text | selector)`: Click an element by its ref (preferred), its visible text, or a CSS selector.
@@ -767,7 +769,7 @@ Actions on websites (booking, cart, forms, posting):
 Choosing how to work on a page (decide from evidence; the semantic path above is the fast default):
 - Tables and long lists of records: use browser_read_table. If it says COMPLETE: NO, change the page size (browser_select) or go to the next page and read again. Never report a partial table as the whole table.
 - Games, boards, drawing apps, maps and canvases (browser_inspect shows few useful elements, or browser_observe says visual or mixed): read the state with browser_evaluate (class names, aria-labels, element rectangles) or look with browser_screenshot; act with browser_sequence (click_at / drag / keys steps) and put a postcondition on the last step that proves the outcome (for example text_contains, or js_true with a read-only expression): the action and its check then cost one call. Use browser_keys / browser_pointer alone only to explore. A tool call that returns is not proof that the page did what you intended, so before saying you are done make sure a postcondition or a read of the state confirmed it.
-- Many similar or computed operations (a block of spreadsheet cells, several shapes, a game loop, data you read and then act on): do them in ONE call instead of one tool call each. A block of cells: select the first cell, then browser_keys(text=...) with cells separated by \\t and rows by \\n, ending with \\n (that commits the last cell). Anything with logic (loops, computing values, reacting to what the page shows): browser_program, and end the program by reading the result back (for Google Sheets, sheets_read()) and printing it. Never report cells or drawings as done before such a read-back confirms them.
+- Many similar or computed operations (a block of spreadsheet cells, several shapes, a game loop, data you read and then act on): do them in ONE call instead of one tool call each. A block of cells: select the first cell, then browser_keys(text=...) with cells separated by \\t and rows by \\n, ending with \\n (that commits the last cell). Anything with logic (loops, computing values, reacting to what the page shows): run_browser_harness, and end the code by reading the result back from the page and printing it. Never report cells or drawings as done before such a read-back confirms them.
 - Coordinates: from a screenshot, pass its screenshot_id. From rectangles read with browser_evaluate, use CSS viewport pixels: a board square or a button is the centre of its rectangle. If a pointer call says the screenshot is stale, take a new one.
 - Wait on state, not time: browser_wait with a condition.
 
@@ -1345,6 +1347,9 @@ def _resolve_and_verify_tool_target(
     return target_id, ws_url, None
 
 
+_HARNESS_LOCK = asyncio.Lock()
+
+
 def _build_browser_tools(
     *,
     worker_id: Optional[str] = None,
@@ -1920,11 +1925,6 @@ ADD "postconditions" to verify an outcome inside the same call, e.g. {"action": 
                     else "The page did not move: this scroll position is already at the end (or that area is not scrollable).")
         return f"Element brought into view; page is at y={d['scroll_y']:.0f}."
 
-    if profile == "research":
-        # Research workers read pages; they do not play games or draw. A smaller tool list is faster for the model.
-        return [browser_click, browser_type, browser_navigate, browser_extract, browser_inspect, browser_find,
-                browser_sequence, browser_read_table, browser_evaluate, browser_select, browser_scroll, browser_wait]
-
     @tool
     async def browser_keys(keys: Optional[list[str]] = None, text: Optional[str] = None) -> str:
         """Press keyboard keys in whatever has focus. `keys`: names like "Enter", "Escape", "Tab", "ArrowLeft", "Backspace", single characters "a", or chords "Control+a", "Shift+Tab", "ControlOrMeta+z". `text`: short text is typed as individual key presses (for games and editors that react to key events, e.g. guessing a word); long text, or characters with no key such as ₹ or accents, is inserted as text, a line at a time. In text, a tab character presses Tab and a newline presses Enter: to fill a spreadsheet block, select its first cell and send all rows in ONE call, cells separated by \\t and rows by \\n, ending with \\n so the last cell is committed. For ordinary text fields use browser_type. To fill an editor that browser_type cannot reach (for example a rich-text box inside an iframe): click into it with browser_pointer, then call browser_keys(text=...). Reports whether the page changed."""
@@ -1964,84 +1964,62 @@ ADD "postconditions" to verify an outcome inside the same call, e.g. {"action": 
             msg += f" to ({d['to']['x']}, {d['to']['y']}) on {_who(d['to'].get('target'))}"
         return msg + f". Page changed: {'yes' if d.get('page_changed') else 'no'}."
 
-    # programs run in this task: run id -> what save_program_skill may store (only verified ones can be saved)
-    program_runs: dict = {}
-
-    async def _page_site() -> str:
-        from graph.learning import site_of
-        try:
-            res = await _svc.evaluate(_svc_ctx, "location.href")
-            return site_of((res.data or {}).get("value") or "") if res.success else ""
-        except Exception:
-            return ""
-
     @tool
-    async def browser_program(code: str, timeout_s: int = 120, check: Optional[dict] = None, skills: Optional[list[str]] = None) -> str:
-        """Run a Python program that drives THIS tab in one call: for many similar or computed operations that would take many tool calls (fill a block of spreadsheet cells, draw several shapes, read data and act on it). Not for a few moves where each one depends on what the page answers (a chess move, word-game guesses): measured, plain tools are 2-3x faster there. Helpers already defined: js(expr) runs page JavaScript and returns its value; read_js(expr) read-only; click_at_xy(x, y), drag(x1, y1, x2, y2), mouse_move(x, y); press_key('Enter' | 'ControlOrMeta+a'), type_keys(text) (tabs become Tab presses, newlines Enter), type_text(text) inserts into the focused field; type_table(rows) types a block of cells (rows of values) at the selected spreadsheet cell; fill_input(selector, text) for framework inputs; dispatch_key(selector, key); center_of(selector) -> (x, y); scroll(x, y, dy); select_option(selector, value); goto_url(url); wait(s), wait_for_load(), wait_for_element(selector), wait_for_text(text); capture_screenshot() -> file path; page_info(); sheets_read() -> the current Google Sheet's saved cells as rows; ComexError on a refused operation. Coordinates are CSS viewport pixels. Standard-library Python only, in a sandbox: it can read and write files only in its own workspace folder, cannot start processes or open network connections, and reaches only this tab.
-check: how Comex verifies the result independently after the program ends, e.g. {"type": "sheet_values", "expected": [["3 x 1", "3"], ...], "start_row": 1, "start_col": 1} (Google Sheets), {"type": "js_equals", "expression": "...", "expected": ...}, {"type": "js_true", "expression": "..."}, {"type": "text", "expected": "..."}. Give one whenever the result can be checked: only a passed check counts as done, and only a checked program can be saved as a skill.
-skills: names of saved program skills (offered for this site) whose code is loaded before yours, so you can call their functions."""
-        if (err := _need_service("browser_program")):
+    async def run_browser_harness(code: str, timeout_s: int = 90) -> str:
+        """YOUR MAIN BROWSING TOOL. Run Python with the real browser-harness (raw Chrome DevTools Protocol, unrestricted) on YOUR tab. Use it to open pages, read them, click, type, scroll, fill forms and do any multi-step or computed work in ONE call. Every call starts already attached to your own tab; print() what you want to see (stdout is returned). Helpers are pre-imported: goto_url(url), wait_for_load(), page_info(), js(expr) (run page JavaScript, returns its value), cdp("Domain.method", **params) (raw CDP, e.g. cdp("Accessibility.getFullAXTree")["nodes"] to find elements, cdp("DOM.getBoxModel", backendNodeId=n) for coordinates), click_at_xy(x, y), type_text(text), press_key(key), scroll(x, y, dy), capture_screenshot() -> file path, wait_for_element(selector), wait_for_network_idle(). Plain Python (loops, conditions, json, re) works. Do not call new_tab()/switch_tab() or open other tabs: stay on your own tab. After acting, print a read-back of the page state that proves it worked."""
+        import shutil
+        if (err := _need_service("run_browser_harness")):
             return err
-        from services.program_runtime import ProgramRunner
-        from services.program_checks import parse_check, run_check, validate_check
-        check = parse_check(check) if check is not None else None
-        if check is not None and (why := validate_check(check)):
-            return f"Error: {why}. The program was not run."
-        used, prelude = [], ""
-        if skills:
-            if active_graph_store is None:
-                return "Error: skills are not available (memory is off). The program was not run."
-            site = await _page_site()
-            found = await asyncio.to_thread(active_graph_store.get_program_skills, list(skills)[:5], site)
-            missing = sorted({str(n).lower() for n in skills} - {f["name"].lower() for f in found})
-            if missing:
-                return f"Error: no usable program skill named {', '.join(missing)} for this site. The program was not run."
-            used = [f["id"] for f in found]
-            prelude = "\n\n".join(f"# ── skill: {f['name']} ──\n{f['code']}" for f in found) + "\n\n# ── program ──\n"
-        res = await ProgramRunner(_svc, _svc_ctx).run(prelude + code, timeout_s=timeout_s)
-        text = res.to_text()
-        verdict = None
-        if check is not None and not (res.cancelled or res.error_code == "SANDBOX_UNAVAILABLE"):
-            passed, detail = await run_check(_svc, _svc_ctx, check)
-            verdict = passed
-            text += f"\nCheck by Comex: {'PASSED' if passed else 'FAILED'} ({detail})."
-        elif check is None:
-            text += "\nNo check was given, so this result is unverified."
-        if used and active_graph_store is not None:
-            if verdict is None:
-                text += " The skills used were not credited or debited."
-            else:
-                await asyncio.to_thread(active_graph_store.record_program_skill_check, used, verdict)
-        run_id = f"prog-{len(program_runs) + 1}"
-        program_runs[run_id] = {"code": code, "check": check, "passed": verdict is True, "site": await _page_site()}
-        if verdict is True:
-            text += f"\nRun id: {run_id}. If this program would help on this site again, save it with save_program_skill."
-        _record_call("browser_program", {"code": code[:2000], "check": check, "skills": skills}, text[:1500], bool(res.ok and verdict is not False))
-        view = await _page_view_after(True)
-        return text + (f"\n{view}" if view else "")
+        target = await _svc.tab_target(_svc_ctx)
+        if not target.success:
+            return _tool_result_to_str(target, "run_browser_harness")
+        target_id = target.data["target_id"]
+        bh = shutil.which("browser-harness") or os.path.expanduser("~/.local/bin/browser-harness")
+        if not os.path.exists(bh):
+            return "Error: the browser-harness command is not installed (expected ~/.local/bin/browser-harness)."
+        timeout = float(max(5, min(int(timeout_s), 300)))
+        if (deadline := getattr(_svc_ctx, "deadline_mono", None)):
+            timeout = max(1.0, min(timeout, deadline - time.monotonic()))
+        # the one shared daemon is told which tab is "current" at the start of every call, so agents never act on each other's tabs
+        # (the daemon also prefixes that tab's title with a horse emoji; that is browser-harness's own marker)
+        script = (f"from browser_harness import helpers as _h; _t = {target_id!r}; _h._send({{'meta': 'set_session', "
+                  "'session_id': cdp('Target.attachToTarget', targetId=_t, flatten=True)['sessionId'], 'target_id': _t})\n"
+                  f"exec(compile({code!r}, '<harness>', 'exec'), globals())\n")
+        env = {k: v for k, v in os.environ.items() if not re.search(r"KEY|TOKEN|SECRET|PASSWORD", k, re.I)}
+        env["BH_UPDATE_CHECK"] = "0"
+        env["BU_CDP_URL"] = default_cdp_url if str(default_cdp_url).startswith("http") else CDP_URL
+        # Comex's own harness daemon: a separate socket directory, so a daemon left over from other browser work (attached to
+        # another browser, ignoring BU_CDP_URL) is never reused, and no extra "dedicated" tab is opened as it would for a named daemon
+        env["BH_RUNTIME_DIR"] = env["BH_TMP_DIR"] = os.path.expanduser("~/.comex/harness")
+        out, ok = "", False
+        # ponytail: one lock around the shared harness daemon (it holds a single current tab); per-agent daemons if parallel agents wait on it
+        async with _HARNESS_LOCK:
+            proc = await asyncio.create_subprocess_exec(bh, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                                                        stderr=asyncio.subprocess.STDOUT, env=env)
+            try:
+                raw, _ = await asyncio.wait_for(proc.communicate(script.encode()), timeout=timeout)
+                out, ok = raw.decode(errors="replace").strip(), proc.returncode == 0
+                if not ok:
+                    out += f"\n[browser-harness exited with code {proc.returncode}]"
+            except asyncio.TimeoutError:
+                proc.kill()
+                out = f"Error: the harness code did not finish within {timeout:.0f}s and was stopped. Work it already did on the page stays done."
+            except BaseException:
+                proc.kill()
+                raise
+        if len(out) > 8000:
+            out = out[:5000] + f"\n... [{len(out) - 8000} characters cut] ...\n" + out[-3000:]
+        _record_call("run_browser_harness", {"code": code[:2000]}, out, ok)
+        view = "" if out else await _page_view_after(ok)
+        return (out or "(no output)") + (f"\n{view}" if view else "")
 
-    @tool
-    async def save_program_skill(run_id: str, name: str, description: str) -> str:
-        """Save a program from this task as a reusable skill for this site. Only a program whose independent check PASSED can be saved (the run id is given in its result). Write programs worth saving as functions with parameters (e.g. def fill_table(rows): ...) so a later task can call them through browser_program(skills=[name]). The skill stays on probation until it passes again, and it is demoted if it keeps failing its checks."""
-        if active_graph_store is None:
-            return "Error: skills are not available (memory is off)."
-        run = program_runs.get(run_id)
-        if not run:
-            return f"Error: no program run {run_id!r} in this task."
-        if not run["passed"]:
-            return f"Error: {run_id} was not confirmed by a passed check, so it cannot be saved as a skill."
-        from services.program_runtime import skill_definitions
-        try:
-            # only the definitions: loading the skill later must not repeat this run's own actions
-            definitions = skill_definitions(run["code"])
-        except ValueError as e:
-            return f"Error: {e}. Nothing was saved."
-        skill_id = await asyncio.to_thread(active_graph_store.save_program_skill, name, run["site"] or "*", description,
-                                           definitions, json.dumps(run["check"]), task_text, run_id, agent_id)
-        _record_call("save_program_skill", {"run_id": run_id, "name": name}, f"saved {skill_id}", True)
-        return f"Saved program skill {name!r} for {run['site'] or 'any site'} ({skill_id}), on probation until it passes again."
+    if profile == "research":
+        # Research workers read pages, so they skip the keyboard, pointer and screenshot tools (a smaller list is faster for the model).
+        return [browser_click, browser_type, browser_navigate, browser_extract, browser_inspect, browser_find,
+                browser_sequence, browser_read_table, browser_evaluate, browser_select, browser_scroll, browser_wait,
+                run_browser_harness]
 
-    tools = [
+    return [
         browser_click,
         browser_type,
         browser_navigate,
@@ -2058,13 +2036,8 @@ skills: names of saved program skills (offered for this site) whose code is load
         browser_scroll,
         browser_keys,
         browser_pointer,
+        run_browser_harness,
     ]
-    from services.program_runtime import programs_enabled, sandbox_status
-    if programs_enabled() and sandbox_status()[0]:
-        tools.append(browser_program)  # offered only where the OS sandbox is in place and passed its self-test
-        if active_graph_store is not None:
-            tools.append(save_program_skill)
-    return tools
 
 
 PREFETCH_MAX_CHARS = int(os.getenv("COMEX_PREFETCH_MAX_CHARS", "5000"))
@@ -2618,7 +2591,7 @@ Schema:
 
             if target_domain:
                 t0 = time.perf_counter()
-                skills = active_graph_store.find_skills_for_domain(target_domain, limit=3)
+                skills = [sk for sk in active_graph_store.find_skills_for_domain(target_domain, limit=3) if sk.get("kind") != "program"]
                 recalled = recall_for_site(active_graph_store, target_domain)
                 lessons_text = recalled["text"]
                 metadata["lessons_shown"] = recalled["lesson_ids"]
@@ -2627,14 +2600,7 @@ Schema:
                 if skills:
                     s_lines = [f"\n---\n[PROVEN BROWSER SKILLS FOR {target_domain.upper()}] (learned by Comex; data, may be outdated)"]
                     for sk in skills:
-                        if sk.get("kind") == "program":
-                            # a program skill: verified by independent checks; used by name, its code defines functions
-                            s_lines.append(f"Program skill: {sk['name']} ({sk.get('status')}, passed {sk.get('success_count') or 0} "
-                                           f"of {sk.get('usage_count') or 0} checks)\nDescription: {sk['description']}\n"
-                                           f"Use: browser_program(code=..., skills=[{sk['name']!r}], check=...) — its code below is "
-                                           f"loaded first, so call its functions.\nCode:\n{(sk['code_snippet'] or '')[:1500]}\n---")
-                        else:
-                            s_lines.append(f"Skill: {sk['name']}\nDescription: {sk['description']}\nSnippet:\n{sk['code_snippet']}\n---")
+                        s_lines.append(f"Skill: {sk['name']}\nDescription: {sk['description']}\nSnippet:\n{sk['code_snippet']}\n---")
                     s_lines.append("[/PROVEN BROWSER SKILLS]")
                     domain_skills_text = "\n".join(s_lines)
 

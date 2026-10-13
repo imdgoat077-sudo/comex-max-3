@@ -24,12 +24,10 @@ def _tools(svc, sink=None, profile="full"):
 
 
 def test_tool_lists_per_profile():
-    from services.program_runtime import sandbox_status
-    # browser_program is offered only where the OS sandbox works (save_program_skill also needs memory, absent here)
-    assert set(_tools(MagicMock())) == FULL | ({"browser_program"} if sandbox_status()[0] else set())
+    assert set(_tools(MagicMock())) == FULL | {"run_browser_harness"}
     research = set(_tools(MagicMock(), profile="research"))
-    assert research == RESEARCH
-    assert not research & {"browser_pointer", "browser_keys", "browser_screenshot", "browser_program"}, "workers read pages; they do not play games"
+    assert research == RESEARCH | {"run_browser_harness"}, "every agent gets the harness, research workers included"
+    assert not research & {"browser_pointer", "browser_keys", "browser_screenshot"}, "workers read pages; they do not play games"
 
 
 async def test_screenshot_tool_queues_the_image_and_returns_text_only():
@@ -122,3 +120,20 @@ def test_grid_inference_maps_pieces_to_cells():
     assert describe_grid({**surface, "children": [{"c": "a", "x": 30, "y": 30, "w": 17, "h": 90}, {"c": "b", "x": 99, "y": 40, "w": 33, "h": 12}]}) is None
     assert describe_grid({**surface, "w": 470}) is None
     assert describe_grid(None) is None and describe_grid({"children": []}) is None
+
+
+async def test_harness_runs_pinned_to_the_agents_own_tab_with_secrets_removed(tmp_path, monkeypatch):
+    stub = tmp_path / "browser-harness"
+    stub.write_text("#!/bin/sh\ncat\necho \"ROUTER_API_KEY=${ROUTER_API_KEY:-unset} BU_CDP_URL=$BU_CDP_URL\"\n")
+    stub.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+    monkeypatch.setenv("ROUTER_API_KEY", "sk-secret")
+    svc, ctx = MagicMock(), MagicMock(deadline_mono=None)
+    harness = lambda: {t.name: t for t in A._build_browser_tools(
+        _svc=svc, _svc_ctx=ctx, tab_id="active_tab", step_ref={"value": 0})}["run_browser_harness"]
+    svc.tab_target = AsyncMock(return_value=ToolResult.ok(data={"target_id": "TAB123"}))
+    out = await harness().ainvoke({"code": "print(page_info())"})
+    assert "TAB123" in out and "print(page_info())" in out, "the code runs attached to the agent's own tab"
+    assert "ROUTER_API_KEY=unset" in out and "sk-secret" not in out
+    svc.tab_target = AsyncMock(return_value=ToolResult.fail(ToolErrorCode.OPERATION_FAILED, "no tab", retryable=False))
+    assert "no tab" in await harness().ainvoke({"code": "print(1)"}), "no tab, no harness"

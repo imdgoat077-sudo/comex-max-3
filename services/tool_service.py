@@ -193,6 +193,7 @@ DEFAULT_PERMITTED_OPERATIONS: frozenset[str] = frozenset({
     "page_script",   # run JavaScript that may change the page (used by programs)
     "cdp",           # raw CDP on a safe allow-list, on the program's own tab
     "program",       # start a browser program (Python in a subprocess that reaches the browser only through this service)
+    "harness",       # run browser-harness code (Python with raw CDP, unsandboxed) pinned to this agent's own tab
     "get_context",
     "search_memory",
     "save_artifact",
@@ -3158,6 +3159,12 @@ class ComexToolService:
             await self._input_guard(session)
             return await evaluate_script(session.cdp, expression, timeout_ms=timeout_ms, max_chars=max_chars)
         return await self._run_session_op(context, "page_script", body, evidence={"mode": "page_script_may_change_page"})
+
+    async def tab_target(self, context: ToolExecutionContext) -> ToolResult:
+        """The Chromium target id of this agent's own (authorized, leased) tab, for tools that attach to it directly."""
+        async def body(session: Any) -> Any:
+            return {"target_id": session.target_id}
+        return await self._run_session_op(context, "harness", body)
 
     async def cdp(self, context: ToolExecutionContext, method: str, params: Optional[Dict[str, Any]] = None,
                   timeout_s: float = 20.0) -> ToolResult:

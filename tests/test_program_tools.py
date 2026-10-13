@@ -75,16 +75,3 @@ print(s['name'], s['events'] >= 2, s['keys'], js("document.getElementById('go').
 """
     res = await ProgramRunner(rig.service, ctx).run(code, timeout_s=30)
     assert res.ok and res.stdout.split() == ["Pranav", "True", "['Enter']", "False"], res.to_text()
-
-
-async def test_the_agent_tool_runs_programs_and_reports_partial_work(rig):
-    import agent_service as A
-    await rig.open("sheet.html")
-    ctx = rig.ctx()
-    tools = {t.name: t for t in A._build_browser_tools(_svc=rig.service, _svc_ctx=ctx)}
-    assert "browser_program" in tools
-    out = await tools["browser_program"].ainvoke({"code": "print(js('document.title'))"})
-    assert "program finished" in out and "Sheet" in out
-    out = await tools["browser_program"].ainvoke({"code": "js(\"document.title = 'half'\")\nraise ValueError('stopped here')"})
-    assert "FAILED" in out and "ValueError: stopped here" in out
-    assert await rig.js(ctx, "document.title") == "half"  # work done before the failure stays done, and is reported

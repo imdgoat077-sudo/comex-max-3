@@ -942,13 +942,13 @@ async def test_remediation_7_unauthenticated_caller_cannot_impersonate_existing_
 
 
 @pytest.mark.asyncio
-async def test_remediation_8_actual_autonomous_tool_dispatcher_rejects_harness_and_unknown_tools():
-    """8. The actual autonomous tool dispatcher rejects run_browser_harness and unknown tool calls."""
+async def test_remediation_8_actual_autonomous_tool_dispatcher_rejects_unregistered_tools():
+    """8. The actual autonomous tool dispatcher rejects tools that are not registered (run_browser_harness is registered, by decision, for every agent)."""
     from agent_service import execute_agent_loop
     
     mock_llm_response = MagicMock()
     mock_llm_response.tool_calls = [
-        {"name": "run_browser_harness", "args": {"code": "print('malicious')"}, "id": "call_1"},
+        {"name": "browser_program", "args": {"code": "print('x')"}, "id": "call_1"},
         {"name": "unknown_eval_func", "args": {"foo": "bar"}, "id": "call_2"}
     ]
     
@@ -977,7 +977,7 @@ async def test_remediation_8_actual_autonomous_tool_dispatcher_rejects_harness_a
         traces = meta["tool_traces"]
         assert len(traces) == 2
         assert traces[0]["success"] is False
-        assert "Tool 'run_browser_harness' is not permitted or does not exist" in traces[0]["error"]
+        assert "Tool 'browser_program' is not permitted or does not exist" in traces[0]["error"]
         assert traces[1]["success"] is False
         assert "Tool 'unknown_eval_func' is not permitted or does not exist" in traces[1]["error"]
 
