@@ -201,9 +201,14 @@ function registerView(tabId, view) {
   attachTabListeners(tabId, view);
 }
 
+// A closed view's webContents is undefined (not a destroyed object), so view.webContents.isDestroyed() throws.
+function gone(view) {
+  return !view || !view.webContents || view.webContents.isDestroyed();
+}
+
 function ensureView(tabId) {
   const existing = views.get(tabId);
-  if (existing && !existing.webContents.isDestroyed()) return existing;
+  if (!gone(existing)) return existing;
   const tab = manager.tab(tabId);
   if (!tab) return null;
   const view = createTabView();
@@ -220,7 +225,7 @@ function destroyView(tabId) {
   if (attachedTabId === tabId) attachedTabId = null;
   if (!view) return;
   detachView(view);
-  if (!view.webContents.isDestroyed()) view.webContents.close();
+  if (!gone(view)) view.webContents.close();
 }
 
 function onTabClosed(tab) {
@@ -835,7 +840,7 @@ function createWindow() {
     for (const id of [...views.keys()]) {
       const v = views.get(id);
       views.delete(id);
-      if (v && !v.webContents.isDestroyed()) { closingTabs.add(id); v.webContents.close(); closingTabs.delete(id); }
+      if (!gone(v)) { closingTabs.add(id); v.webContents.close(); closingTabs.delete(id); }
       if (manager.tab(id)) manager.updateTab(id, { discarded: id !== manager.activeTabId });
     }
     attachedTabId = null;
@@ -1026,7 +1031,7 @@ let agentShieldReady = false;
 let agentShieldAttached = false;
 
 function ensureAgentShield() {
-  if (agentShield && !agentShield.webContents.isDestroyed()) return agentShield;
+  if (!gone(agentShield)) return agentShield;
   agentShield = new WebContentsView({
     webPreferences: {
       preload: path.join(__dirname, 'agent_shield_preload.cjs'),
@@ -1049,7 +1054,7 @@ function ensureAgentShield() {
 }
 
 function pushAgentShieldState(fresh = false) {
-  if (!agentShield || !agentShieldReady || agentShield.webContents.isDestroyed()) return;
+  if (gone(agentShield) || !agentShieldReady) return;
   const state = agentOverlays.get(manager.activeTabId);
   if (!state) return;
   const payload = JSON.stringify({ status: state.status, step: state.step || '' });
@@ -1070,7 +1075,7 @@ function updateAgentShield() {
   if (!mainWindow || mainWindow.isDestroyed() || !manager) return;
   const state = agentOverlays.get(manager.activeTabId);
   const view = manager.activeTabId ? views.get(manager.activeTabId) : null;
-  const viewShown = view && !view.webContents.isDestroyed() && attachedTabId === manager.activeTabId;
+  const viewShown = !gone(view) && attachedTabId === manager.activeTabId;
   const active = state && (state.status === 'working' || Date.now() < (state.holdUntil || 0));
   if (!viewShown || !active) {
     detachAgentShield();
@@ -1091,9 +1096,9 @@ function updateAgentShield() {
 
 // Safety net: while a shield is up, make sure it still matches the page it covers.
 setInterval(() => {
-  if (!agentShieldAttached || !agentShield || agentShield.webContents.isDestroyed() || !mainWindow || mainWindow.isDestroyed()) return;
+  if (!agentShieldAttached || gone(agentShield) || !mainWindow || mainWindow.isDestroyed()) return;
   const view = manager.activeTabId ? views.get(manager.activeTabId) : null;
-  if (!view || view.webContents.isDestroyed()) return;
+  if (gone(view)) return;
   if (!sameBounds(view.getBounds(), agentShield.getBounds())) updateAgentShield();
 }, 400);
 
@@ -1108,7 +1113,7 @@ let popupShown = false;
 let popupPayload = null;
 
 function ensurePopupLayer() {
-  if (popupLayer && !popupLayer.webContents.isDestroyed()) return popupLayer;
+  if (!gone(popupLayer)) return popupLayer;
   popupLayer = new WebContentsView({
     webPreferences: { preload: path.join(__dirname, 'chrome_popup_preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
@@ -1305,7 +1310,7 @@ ipcMain.handle('tabs-get-info', async (event, tabId) => {
   if (!isAuthorizedSender(event)) throw new Error('Unauthorized sender');
   if (!validId(tabId) || !manager.tab(tabId)) return null;
   const view = ensureView(tabId);
-  if (!view || view.webContents.isDestroyed()) return null;
+  if (gone(view)) return null;
   return {
     tabId,
     targetId: await getDevToolsTargetId(view.webContents),
@@ -1357,13 +1362,13 @@ ipcMain.handle('tabs-get-active-target', async (event) => {
   if (!isAuthorizedSender(event)) throw new Error('Unauthorized sender');
   // The Launchpad tab has a blank page too: a single agent started there works in it.
   const view = ensureView(manager.activeTabId);
-  if (!view || view.webContents.isDestroyed()) return null;
+  if (gone(view)) return null;
   return { tabId: manager.activeTabId, targetId: await getDevToolsTargetId(view.webContents) };
 });
 
 // The Stop button on the shield: hand the request to the React shell, which owns stopping agents.
 ipcMain.on('agent-shield-stop', (event) => {
-  if (!agentShield || agentShield.webContents.isDestroyed() || event.sender !== agentShield.webContents) return;
+  if (gone(agentShield) || event.sender !== agentShield.webContents) return;
   uiCommand('agent-stop', { tabId: manager.activeTabId });
 });
 
