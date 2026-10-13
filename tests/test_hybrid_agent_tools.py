@@ -24,10 +24,12 @@ def _tools(svc, sink=None, profile="full"):
 
 
 def test_tool_lists_per_profile():
-    assert set(_tools(MagicMock())) == FULL
+    from services.program_runtime import sandbox_status
+    # browser_program is offered only where the OS sandbox works (save_program_skill also needs memory, absent here)
+    assert set(_tools(MagicMock())) == FULL | ({"browser_program"} if sandbox_status()[0] else set())
     research = set(_tools(MagicMock(), profile="research"))
     assert research == RESEARCH
-    assert not research & {"browser_pointer", "browser_keys", "browser_screenshot"}, "workers read pages; they do not play games"
+    assert not research & {"browser_pointer", "browser_keys", "browser_screenshot", "browser_program"}, "workers read pages; they do not play games"
 
 
 async def test_screenshot_tool_queues_the_image_and_returns_text_only():
