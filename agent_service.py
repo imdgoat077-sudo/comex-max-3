@@ -1976,7 +1976,8 @@ skills: names of saved program skills (offered for this site) whose code is load
         if (err := _need_service("browser_program")):
             return err
         from services.program_runtime import ProgramRunner
-        from services.program_checks import run_check, validate_check
+        from services.program_checks import parse_check, run_check, validate_check
+        check = parse_check(check) if check is not None else None
         if check is not None and (why := validate_check(check)):
             return f"Error: {why}. The program was not run."
         used, prelude = [], ""
@@ -2005,7 +2006,7 @@ skills: names of saved program skills (offered for this site) whose code is load
             else:
                 await asyncio.to_thread(active_graph_store.record_program_skill_check, used, verdict)
         run_id = f"prog-{len(program_runs) + 1}"
-        program_runs[run_id] = {"code": prelude + code, "check": check, "passed": verdict is True, "site": await _page_site()}
+        program_runs[run_id] = {"code": code, "check": check, "passed": verdict is True, "site": await _page_site()}
         if verdict is True:
             text += f"\nRun id: {run_id}. If this program would help on this site again, save it with save_program_skill."
         _record_call("browser_program", {"code": code[:2000], "check": check, "skills": skills}, text[:1500], bool(res.ok and verdict is not False))
@@ -2022,8 +2023,14 @@ skills: names of saved program skills (offered for this site) whose code is load
             return f"Error: no program run {run_id!r} in this task."
         if not run["passed"]:
             return f"Error: {run_id} was not confirmed by a passed check, so it cannot be saved as a skill."
+        from services.program_runtime import skill_definitions
+        try:
+            # only the definitions: loading the skill later must not repeat this run's own actions
+            definitions = skill_definitions(run["code"])
+        except ValueError as e:
+            return f"Error: {e}. Nothing was saved."
         skill_id = await asyncio.to_thread(active_graph_store.save_program_skill, name, run["site"] or "*", description,
-                                           run["code"], json.dumps(run["check"]), task_text, run_id, agent_id)
+                                           definitions, json.dumps(run["check"]), task_text, run_id, agent_id)
         _record_call("save_program_skill", {"run_id": run_id, "name": name}, f"saved {skill_id}", True)
         return f"Saved program skill {name!r} for {run['site'] or 'any site'} ({skill_id}), on probation until it passes again."
 

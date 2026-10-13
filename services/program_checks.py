@@ -34,10 +34,27 @@ SHEETS_CSV_JS = """(async () => {
 })()"""
 
 
+EXAMPLES = ('{"type": "sheet_values", "expected": [["3 x 1", "3"], ["3 x 2", "6"]], "start_row": 1, "start_col": 1} (Google Sheets); '
+            '{"type": "js_equals", "expression": "document.title", "expected": "Done"}; '
+            '{"type": "js_true", "expression": "document.querySelectorAll(\'.row\').length === 20"}; '
+            '{"type": "text", "expected": "Checkmate"}; {"type": "url_contains", "expected": "/done"}')
+
+
+def parse_check(check: Any) -> Any:
+    """A check given as a JSON string is read as the object it spells."""
+    if isinstance(check, str):
+        try:
+            return json.loads(check)
+        except json.JSONDecodeError:
+            return check
+    return check
+
+
 def validate_check(check: Any) -> str:
-    """Empty string if the check spec is usable, else why not (shown to the agent)."""
+    """Empty string if the check spec is usable, else why not, with working examples (shown to the agent)."""
     if not isinstance(check, dict) or check.get("type") not in CHECK_TYPES:
-        return f"check must be an object whose type is one of {', '.join(CHECK_TYPES)}"
+        got = check.get("type") if isinstance(check, dict) else type(check).__name__
+        return (f"check needs a \"type\" that is one of {', '.join(CHECK_TYPES)} (got {got!r}). Examples: {EXAMPLES}")
     t = check["type"]
     if t == "sheet_values":
         exp = check.get("expected")

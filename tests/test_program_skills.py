@@ -129,6 +129,7 @@ async def test_a_checked_program_can_be_saved_and_reused_and_reuse_is_credited_b
     assert "Saved program skill" in saved, saved
     sk = store.find_skills_for_domain("127.0.0.1")[0]
     assert sk["kind"] == "program" and sk["status"] == "probation" and "fill the multiplication table" in sk["task"]
+    assert "def fill_column" in sk["code_snippet"] and "fill_column([" not in sk["code_snippet"]  # definitions only
 
     # a later task on the same site reuses it by name; only its passed check credits it
     await rig.open("sheet.html")
@@ -159,3 +160,24 @@ async def test_unchecked_or_failed_programs_cannot_become_skills(rig, store):
     assert "cannot be saved" in await tools["save_program_skill"].ainvoke({"run_id": "prog-2", "name": "x", "description": "y"})
     assert store.list_skills() == []
     assert "not run" in await tools["browser_program"].ainvoke({"code": "print(1)", "skills": ["no such skill"]})
+
+
+def test_a_skill_keeps_only_definitions_so_loading_it_repeats_nothing():
+    """Found live: a saved skill ended with its own call, so reusing it typed the old table again first."""
+    from services.program_runtime import skill_definitions
+    code = "import json\nLIMIT = 20\ndef times_table(n, upto):\n    type_table([[n, i] for i in range(upto)])\ntimes_table(7, 10)\nprint('done')\n"
+    kept = skill_definitions(code)
+    assert "def times_table" in kept and "LIMIT = 20" in kept and "import json" in kept
+    assert "times_table(7, 10)" not in kept and "print(" not in kept
+    with pytest.raises(ValueError, match="no function to reuse"):
+        skill_definitions("type_table([['a']])")
+    with pytest.raises(ValueError, match="does not parse"):
+        skill_definitions("def broken(:\n")
+
+
+def test_a_bad_check_is_explained_with_working_examples():
+    """Found live: the model sent checks without a valid type four times; the error now shows what works."""
+    from services.program_checks import parse_check
+    why = validate_check(parse_check('{"type": "sheet", "expected": []}'))
+    assert "'sheet'" in why and '"type": "js_equals"' in why and '"type": "sheet_values"' in why
+    assert parse_check('{"type": "text", "expected": "ok"}') == {"type": "text", "expected": "ok"}

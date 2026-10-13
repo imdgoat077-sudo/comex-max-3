@@ -138,6 +138,28 @@ def sandbox_status() -> Tuple[bool, str]:
     return ok, reason
 
 
+def skill_definitions(code: str) -> str:
+    """
+    The reusable part of a program, for saving it as a skill: functions, classes, imports and constants. Top-level
+    actions (calls, loops) are dropped, so loading a skill into a later program defines things and does nothing else.
+    Raises ValueError when there is nothing reusable (no function or class) or the code does not parse.
+    """
+    import ast
+    try:
+        tree = ast.parse(code)
+    except SyntaxError as e:
+        raise ValueError(f"the program does not parse: {e}") from None
+    keep = []
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Import, ast.ImportFrom)):
+            keep.append(node)
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(getattr(node, "value", None), ast.Constant):
+            keep.append(node)
+    if not any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) for n in keep):
+        raise ValueError("there is no function to reuse: write the reusable part as a function (def ...) and call it")
+    return "\n\n".join(ast.get_source_segment(code, n) for n in keep)
+
+
 def run_workspace() -> str:
     """A fresh folder for one program run (its files stay there for the user); real path, for the sandbox."""
     p = workspace_dir() / f"run-{time.strftime('%Y%m%d-%H%M%S')}-{os.urandom(3).hex()}"
