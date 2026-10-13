@@ -309,27 +309,16 @@ async def test_action_click_endpoint_enforces_gate():
             assert data["result"]["x"] == 100.0
 
 
-def test_electron_hidden_tab_listeners_contract():
-    """Verify in electron/main.js that hiddenAgentViews explicitly attaches attachHiddenTabListeners,
-    denies window.open, and has no notifyRenderer calls."""
-    electron_main_path = os.path.join(os.path.dirname(__file__), "..", "electron", "main.js")
-    with open(electron_main_path, "r", encoding="utf-8") as f:
-        content = f.read()
-
-    # 1. hiddenAgentViews calls attachHiddenTabListeners, NOT attachTabListeners
-    assert "attachHiddenTabListeners(tabId, view)" in content
-    
-    # 2. attachHiddenTabListeners explicitly denies window.open
-    assert "function attachHiddenTabListeners(tabId, view)" in content
-    # Find attachHiddenTabListeners function body
-    fn_start = content.index("function attachHiddenTabListeners(tabId, view)")
-    fn_end = content.index("function loadTabUrl", fn_start)
-    fn_body = content[fn_start:fn_end]
-
-    assert "webContents.setWindowOpenHandler" in fn_body
-    assert "return { action: 'deny' };" in fn_body
-    # Ensure hidden tab listeners contain no notifyRenderer calls (call invocations)
-    assert "notifyRenderer(" not in fn_body
+def test_electron_has_no_hidden_tabs_and_internal_views_open_no_windows():
+    """The hidden-tab proof of concept is gone (agents work in visible tabs owned by the TabManager); the internal
+    overlay pages (agent shield, popup layer) can never open windows or navigate."""
+    root = os.path.join(os.path.dirname(__file__), "..", "electron")
+    main = open(os.path.join(root, "main.js"), encoding="utf-8").read()
+    preload = open(os.path.join(root, "preload.js"), encoding="utf-8").read()
+    assert "tabs-create-hidden-agent" not in main and "createHiddenAgentTab" not in preload
+    for view in ("agentShield", "popupLayer"):
+        assert f"{view}.webContents.setWindowOpenHandler(() => ({{ action: 'deny' }}))" in main
+        assert f"{view}.webContents.on('will-navigate', (event) => event.preventDefault())" in main
 
 
 @pytest.mark.asyncio

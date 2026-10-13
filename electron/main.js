@@ -545,10 +545,10 @@ async function closeGroup(groupId, { confirm = true } = {}) {
     });
     if (response !== 0) return false;
   }
+  // One backend call stops the group's agents and closes its chat; the tabs close at once, without waiting for it.
   closingGroups.add(groupId);
-  const stopped = backendPost(`/chat/groups/${encodeURIComponent(groupId)}/close`);
+  backendPost(`/chat/groups/${encodeURIComponent(groupId)}/close`);
   manager.closeGroup(groupId);
-  await stopped;
   closingGroups.delete(groupId);
   return true;
 }

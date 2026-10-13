@@ -805,10 +805,16 @@ def test_remediation_2_only_legitimate_application_window_can_call_privileged_ip
     # Generic proxy is removed
     assert "agent-proxy" not in content
 
-    # Every privileged IPC handler must call isAuthorizedSender
-    for channel in ["tabs-create", "tabs-destroy", "tabs-navigate", "agent-run", "agent-stop", "agent-stream-start"]:
-        pattern = rf"ipcMain\.(handle|on)\('{channel}',"
-        assert re.search(pattern, content), f"Channel {channel} missing IPC handler"
+    # Every IPC handler checks who is calling: the interface window (isAuthorizedSender), or, for the two internal
+    # overlay pages, that exact page (event.sender === its webContents). Checked for every handler, not a fixed list.
+    handlers = list(re.finditer(r"ipcMain\.(handle|on)\('([a-z-]+)',", content))
+    channels = [m.group(2) for m in handlers]
+    for channel in ["browser-command", "browser-state", "tabs-open-agent", "agent-run", "agent-stop", "agent-stream-start"]:
+        assert channel in channels, f"Channel {channel} missing IPC handler"
+    for i, m in enumerate(handlers):
+        end = handlers[i + 1].start() if i + 1 < len(handlers) else len(content)
+        body = content[m.end():end]
+        assert "isAuthorizedSender(event)" in body or "event.sender !== " in body, f"{m.group(2)} does not check its sender"
 
 
 @pytest.mark.asyncio
