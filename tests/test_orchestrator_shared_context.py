@@ -424,3 +424,13 @@ async def test_still_empty_after_nudge_is_flagged_and_fails_the_worker():
         worker_result = await _as.make_worker_task_fn("brief")(ctx, MagicMock())
     assert worker_result.success is False
     assert "without reporting any findings" in worker_result.error
+
+
+def test_depth_rules_apply_only_to_requests_that_ask_for_depth():
+    from services.orchestrator import OrchestratorTask, build_worker_brief
+    t = OrchestratorTask(id="a", description="find cases", dependencies=[], requires_browser=True)
+    quick = build_worker_brief("best phone covers under 1500", t, [t])
+    deep = build_worker_brief("deep research on RL papers, read every paper", t, [t])
+    assert "DEPTH:" not in quick and "quick lookup" in quick
+    assert "DEPTH:" in deep and "quick lookup" not in deep
+    assert "CAPTCHA" in quick and "CAPTCHA" in deep

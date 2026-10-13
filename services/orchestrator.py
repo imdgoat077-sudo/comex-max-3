@@ -261,6 +261,9 @@ How to split:
   "read every", "all", "thorough", a whole field or topic), use all {max_tasks} packages, one per major facet.
 - Never list individual items (papers, products) for an agent to look up one by one, unless the user named
   them. Agents discover items through searches and result lists.
+- A budget stated loosely or as one limit ("limit 1k to 1.5k", "under 2000", "around 500") is a CEILING: write
+  the objective as "up to <the upper figure>" so cheaper items are included. Use a lower bound only when the user
+  clearly wants nothing cheaper.
 - Packages only gather information; they never change anything on a website (no add to cart, buy, sign in,
   post, or submit).
 
@@ -459,6 +462,11 @@ WORKER_REPLY_FORMAT = """Write your final reply in exactly this structure (it is
 - anything you could not check or finish, blocked sites, or uncertain facts (write "none" if none)"""
 
 
+_DEPTH_RE = re.compile(
+    r"deep(er)?\s+(research|dive)|in[- ]depth|thorough|comprehensive|exhaustive|literature|survey|research papers?"
+    r"|read (every|all)|every (paper|source|page)|all (the )?(papers|sources)", re.I)
+
+
 def build_worker_brief(user_request: str, task: OrchestratorTask, all_tasks: List[OrchestratorTask],
                        context: str = "") -> str:
     """
@@ -467,6 +475,7 @@ def build_worker_brief(user_request: str, task: OrchestratorTask, all_tasks: Lis
     structured reply the orchestrator merges.
     """
     package = (task.metadata or {}).get("package") or {}
+    deep = bool(_DEPTH_RE.search(user_request or ""))
     lines = [
         f"You are one of {len(all_tasks)} research agents working in parallel, each in its own browser tab.",
         f"The user's request: {user_request.strip()}",
@@ -511,22 +520,30 @@ def build_worker_brief(user_request: str, task: OrchestratorTask, all_tasks: Lis
         "",
         "HOW TO WORK:",
         "- Prefer authoritative sources (official sites, publishers, peer-reviewed venues, arXiv) over blogs and aggregators.",
-        "- Start from result lists: one browser_extract on a results page returns every item and its link. Then open "
-        "the page of every item you report to collect what the list lacks (review counts, full specifications, exact "
-        "price). Combine several pages into ONE browser_sequence call (navigate, extract, navigate, extract) "
-        "instead of one call per page.",
+        ("- Start from result lists: one browser_extract on a results page returns every item and its link. Then open "
+         "the page of every item you report to collect what the list lacks (review counts, full specifications, exact "
+         "price). Combine several pages into ONE browser_sequence call (navigate, extract, navigate, extract) "
+         "instead of one call per page." if deep else
+         "- Read result lists, not item pages: one browser_extract on a results page returns every item and its link. "
+         "Open an individual page only when a fact you must collect is missing from the list. Combine several pages "
+         "into ONE browser_sequence call (navigate, extract, navigate, extract) instead of one call per page."),
         "- Memory shown to you (earlier findings, lessons for a site) is a hint about where to look and what to avoid, "
         "not a source: report only facts you saw on a page in this run, and mark anything unverified as such.",
         f"- {GROUNDING_RULE}",
         "- If a page contradicts something said earlier in the conversation, report both in Limitations: what was said "
         "before and what the page shows now.",
-        "- DEPTH: open the own page of every item you report (for a paper: its abstract page, then its introduction and "
-        "results; for a product: its product page) and take the facts from there, not from search snippets. Cover at "
-        "least 5 items for your objective (all that exist if fewer). Use more than one kind of source (a preprint or "
-        "publisher site, a venue or review site, a scholarly index); if a site blocks you, name it in Limitations and "
-        "try another. Mark each item \"full page\" or \"listing only\" truthfully.",
-        "- You have a generous budget of browser actions and time. Take the steps you need and finish when every "
-        "fact you were asked for was read from a page; quality and relevance matter more than count.",
+        *(["- DEPTH: open the own page of every item you report (for a paper: its abstract page, then its introduction and "
+           "results; for a product: its product page) and take the facts from there, not from search snippets. Cover at "
+           "least 5 items for your objective (all that exist if fewer). Use more than one kind of source (a preprint or "
+           "publisher site, a venue or review site, a scholarly index). Mark each item \"full page\" or \"listing only\" "
+           "truthfully."] if deep else []),
+        "- If a page shows a CAPTCHA, an \"unusual traffic\" notice or an HTTP 429/403, do not retry it: switch to another "
+        "search engine (https://duckduckgo.com/html/?q=<query>) or the site's own search URL, and name the block in "
+        "Limitations.",
+        ("- You have a generous budget of browser actions and time. Take the steps you need and finish when every "
+         "fact you were asked for was read from a page; quality and relevance matter more than count." if deep else
+         "- You have a generous budget of browser actions and time, but this is a quick lookup: finish as soon as you "
+         "have 3 to 5 strong, relevant results with the facts you were asked for."),
         "- Only gather information: do not add to cart, buy, sign in, or submit forms. If a site blocks you, say so.",
         "",
         WORKER_REPLY_FORMAT,
@@ -993,6 +1010,7 @@ class MultiAgentOrchestrator:
                         task.status = TaskStatus.FAILED
                         if task.result and task.result.error:
                             task.error = task.result.error
+                        logger.warning("Task '%s' failed: %s", task.id, task.error or "no error text")
 
                 except asyncio.CancelledError:
                     task.status = TaskStatus.CANCELLED

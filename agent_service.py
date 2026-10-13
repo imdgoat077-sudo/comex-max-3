@@ -2099,6 +2099,11 @@ async def _prefetch_pages(svc, ctx, urls: list, emit, start_url: Optional[str] =
             d = ex.data if isinstance(ex.data, dict) else {"text": str(ex.data)}
             links = (d.get("links") or [])[:PREFETCH_MAX_LINKS]
             text = (d.get("text") or "").strip()
+            if len(text) < 4000 and re.search(r"unusual traffic|not a robot|captcha|are you a human", text, re.I):
+                notes.append(f"{u}: blocked by the site (CAPTCHA or rate limit); search another way")
+                step["skipped"] = "blocked"
+                timings.append(step)
+                continue
             body = [f"Page {len(pages) + 1}: {d.get('title', '')} ({d.get('url', u)})"]
             if not met:
                 body.append("[this page was still loading when it was read; it may be incomplete]")
