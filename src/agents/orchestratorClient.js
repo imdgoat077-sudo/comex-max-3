@@ -7,7 +7,7 @@
  * cart) only runs after respondToSwarmApproval(runId, true).
  */
 
-const AGENT_SERVICE_URL = 'http://127.0.0.1:8000';
+import { AGENT_SERVICE as AGENT_SERVICE_URL } from '../config';
 
 // conversation: { conversation_id, group_id, ui_tab_id, taskId } ties the run to its chat; its agents' tabs join the group
 export async function runSwarm(userPrompt, { onTaskUpdate, signal, conversation } = {}) {

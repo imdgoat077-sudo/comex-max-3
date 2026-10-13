@@ -7,6 +7,7 @@ import MarkdownRenderer, { hasMarkdownTable } from './MarkdownRenderer';
 import { OrbitMark, ShimmerLabel, SwarmOrbit, SwarmStage } from './LiveStage';
 import { runSwarm, stopSwarmRun, respondToSwarmApproval } from '../../agents/orchestratorClient';
 import './ChatDrawer.css';
+import { AGENT_SERVICE } from '../../config';
 
 function formatDuration(durationMs) {
   const totalSeconds = Math.max(0, durationMs) / 1000;
@@ -194,7 +195,6 @@ function RunPanel({ run, onOpenTab, animation = 'orbit' }) {
 // ── Chats per tab group ───────────────────────────────────────────────────────────────────────────
 // Every tab belongs to a group (see App.jsx); a group has one chat, stored by the backend (SQLite), so it survives
 // closing the drawer and restarting the app. The drawer shows the chat of the active tab's group.
-const AGENT_SERVICE = 'http://127.0.0.1:8000';
 const EMPTY_THREAD = { conversationId: null, messages: [], status: 'idle' };
 const groupIdOf = (tab) => (tab ? tab.groupId || `grp-${tab.id}` : null);
 
@@ -423,12 +423,12 @@ export default function ChatDrawer({
     setIsRefreshingBrain(true);
     try {
       const [ovRes, memRes, sklRes, refRes, adpRes, lesRes] = await Promise.all([
-        fetch('http://127.0.0.1:8000/agent/memory/overview').then(r => r.ok ? r.json() : null),
-        fetch('http://127.0.0.1:8000/agent/user/memory').then(r => r.ok ? r.json() : []),
-        fetch('http://127.0.0.1:8000/agent/skills?limit=30').then(r => r.ok ? r.json() : []),
-        fetch('http://127.0.0.1:8000/agent/reflections?limit=20').then(r => r.ok ? r.json() : []),
-        fetch('http://127.0.0.1:8000/agent/adapters').then(r => r.ok ? r.json() : []),
-        fetch('http://127.0.0.1:8000/agent/lessons').then(r => r.ok ? r.json() : []).catch(() => []),
+        fetch(`${AGENT_SERVICE}/agent/memory/overview`).then(r => r.ok ? r.json() : null),
+        fetch(`${AGENT_SERVICE}/agent/user/memory`).then(r => r.ok ? r.json() : []),
+        fetch(`${AGENT_SERVICE}/agent/skills?limit=30`).then(r => r.ok ? r.json() : []),
+        fetch(`${AGENT_SERVICE}/agent/reflections?limit=20`).then(r => r.ok ? r.json() : []),
+        fetch(`${AGENT_SERVICE}/agent/adapters`).then(r => r.ok ? r.json() : []),
+        fetch(`${AGENT_SERVICE}/agent/lessons`).then(r => r.ok ? r.json() : []).catch(() => []),
       ]);
       if (ovRes) setMemoryStats(ovRes.stats);
       if (Array.isArray(memRes)) setUserMemories(memRes);
@@ -451,7 +451,7 @@ export default function ChatDrawer({
 
   const handleDeleteMemory = async (key) => {
     try {
-      await fetch(`http://127.0.0.1:8000/agent/user/memory/${encodeURIComponent(key)}`, { method: 'DELETE' });
+      await fetch(`${AGENT_SERVICE}/agent/user/memory/${encodeURIComponent(key)}`, { method: 'DELETE' });
       setUserMemories(prev => prev.filter(m => m.key !== key));
     } catch (e) {
       console.warn('Failed to delete memory:', e);
@@ -460,7 +460,7 @@ export default function ChatDrawer({
 
   const handleDeleteSkill = async (id) => {
     try {
-      await fetch(`http://127.0.0.1:8000/agent/skills/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      await fetch(`${AGENT_SERVICE}/agent/skills/${encodeURIComponent(id)}`, { method: 'DELETE' });
       setSkills(prev => prev.filter(s => s.id !== id));
     } catch (e) {
       console.warn('Failed to delete skill:', e);
@@ -469,7 +469,7 @@ export default function ChatDrawer({
 
   const handleDeleteLesson = async (id) => {
     try {
-      await fetch(`http://127.0.0.1:8000/agent/lessons/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      await fetch(`${AGENT_SERVICE}/agent/lessons/${encodeURIComponent(id)}`, { method: 'DELETE' });
       setLessons(prev => prev.filter(l => l.id !== id));
     } catch (e) {
       console.warn('Failed to delete lesson:', e);
@@ -478,7 +478,7 @@ export default function ChatDrawer({
 
   const handleDeleteAdapter = async (id) => {
     try {
-      await fetch(`http://127.0.0.1:8000/agent/adapters/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      await fetch(`${AGENT_SERVICE}/agent/adapters/${encodeURIComponent(id)}`, { method: 'DELETE' });
       setAdapters(prev => prev.filter(a => a.id !== id));
     } catch (e) {
       console.warn('Failed to delete adapter:', e);
@@ -488,7 +488,7 @@ export default function ChatDrawer({
   const handleConsolidateSkills = async () => {
     try {
       setIsRefreshingBrain(true);
-      await fetch('http://127.0.0.1:8000/agent/skills/consolidate', { method: 'POST' });
+      await fetch(`${AGENT_SERVICE}/agent/skills/consolidate`, { method: 'POST' });
       await fetchBrainData();
     } catch (e) {
       console.warn('Failed to consolidate skills:', e);
@@ -501,7 +501,7 @@ export default function ChatDrawer({
     e.preventDefault();
     if (!newKey.trim() || !newValue.trim()) return;
     try {
-      await fetch('http://127.0.0.1:8000/agent/user/memory', {
+      await fetch(`${AGENT_SERVICE}/agent/user/memory`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ key: newKey.trim(), value: newValue.trim(), category: newCategory })
@@ -792,7 +792,7 @@ export default function ChatDrawer({
       }
 
       // Non-electron web fallback
-      const response = await fetch('http://127.0.0.1:8000/agent/run/stream', {
+      const response = await fetch(`${AGENT_SERVICE}/agent/run/stream`, {
         method: 'POST',
         signal: controller.signal,
         headers: {
@@ -828,7 +828,7 @@ export default function ChatDrawer({
       return outcome;
     } catch (err) {
       if (err.name === 'AbortError') return { status: 'stopped', text: 'The task was stopped by the user.' };
-      return { status: 'failed', text: "Can't reach the Comex agent service at 127.0.0.1:8000. Start it with `python agent_service.py`, then try again." };
+      return { status: 'failed', text: "Can't reach the Comex agent service at " + AGENT_SERVICE.replace(/^https?:\/\//, '') + ". Start it with `python agent_service.py`, then try again." };
     }
   };
 
@@ -850,7 +850,7 @@ export default function ChatDrawer({
       if (window.nexusNative?.agent?.stop) {
         await window.nexusNative.agent.stop(active.taskId);
       } else {
-        await fetch('http://127.0.0.1:8000/agent/stop', {
+        await fetch(`${AGENT_SERVICE}/agent/stop`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ taskId: active.taskId }),
