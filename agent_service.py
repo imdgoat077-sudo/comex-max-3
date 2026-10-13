@@ -820,6 +820,13 @@ Your final response will be rendered in a custom chat UI. You MUST format your r
 Do not use unsupported HTML tags. Ensure your final summary is highly detailed and cleanly formatted.
 """
 
+@app.on_event("shutdown")
+async def _close_graph_store():
+    """Close the graph database cleanly when the service stops (Kuzu checkpoints on close)."""
+    if graph_store is not None:
+        await asyncio.to_thread(graph_store.close)
+
+
 @app.get("/health")
 async def health():
     """Health check endpoint."""
