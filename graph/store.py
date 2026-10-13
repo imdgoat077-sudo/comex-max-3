@@ -46,6 +46,9 @@ class AgentGraphStore:
         db_dir = os.path.dirname(os.path.abspath(db_path))
         os.makedirs(db_dir, exist_ok=True)
         self.db_path = db_path
+        # a leftover write-ahead log means the last run did not shut down cleanly (see _rebuild_fts_indexes)
+        wal = f"{db_path}.wal"
+        unclean = os.path.exists(wal) and os.path.getsize(wal) > 0
         # Configure bounded buffer pool, mmap virtual memory space, and thread count
         # Default 8TB max_db_size triggers macOS ARM64 GPU carveout KERN_PROTECTION_FAILURE (SIGBUS 10).
         # checkpoint_threshold=0: every write is checkpointed at once. Kuzu 0.11 replays a leftover write-ahead log after an
@@ -63,6 +66,27 @@ class AgentGraphStore:
         self._lock = threading.Lock()
         with self._lock:
             run_migrations(self.conn)
+            if unclean:
+                self._rebuild_fts_indexes()
+
+    def _rebuild_fts_indexes(self) -> None:
+        """
+        After an unclean exit Kuzu has just replayed its write-ahead log, which leaves the full-text indexes unsafe: updating
+        an indexed row would crash the process. Dropping and recreating every full-text index repairs that (tested on
+        databases broken this way). Takes a moment, and only happens after an unclean exit.
+        """
+        t0 = time.perf_counter()
+        res = self.conn.execute("CALL SHOW_INDEXES() RETURN *")
+        dropped = 0
+        while res.has_next():
+            row = res.get_next()
+            if "FTS" in str(row[2]).upper():
+                self.conn.execute(f"CALL DROP_FTS_INDEX('{row[0]}', '{row[1]}')")
+                dropped += 1
+        run_migrations(self.conn)  # recreates the full-text indexes
+        self.conn.execute("CHECKPOINT")
+        logger.warning("Graph memory: the last run did not shut down cleanly; rebuilt %d full-text indexes in %.1f s",
+                       dropped, time.perf_counter() - t0)
 
     def close(self) -> None:
         """Close cleanly (Kuzu checkpoints on close). Safe to call twice."""

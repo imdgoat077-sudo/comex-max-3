@@ -43,6 +43,28 @@ def test_a_killed_backend_leaves_a_database_that_still_takes_updates(tmp_path, t
         assert f"{step} ok" in r.stdout
 
 
+@pytest.mark.parametrize("table", ["skill", "lesson", "usermem"])
+def test_a_database_left_by_an_older_unsafe_run_is_repaired_on_open(tmp_path, table):
+    """A database written without per-write checkpoints and then killed (as older versions did) is repaired when the
+    store opens it: the full-text indexes are rebuilt, so updates no longer crash, and search still works."""
+    import os
+    script = tmp_path / "write.py"
+    script.write_text(SCRIPT.format(root=str(ROOT)))
+    db = str(tmp_path / "g.db")
+    old = {**os.environ, "COMEX_GRAPH_CHECKPOINT_THRESHOLD": "-1"}  # the old behaviour, which leaves a log to replay
+    r = subprocess.run([sys.executable, str(script), db, "first", table], capture_output=True, text=True, timeout=120, env=old)
+    assert r.returncode == 0 and os.path.getsize(db + ".wal") > 0
+    for step in ("second", "third"):
+        r = subprocess.run([sys.executable, str(script), db, step, table], capture_output=True, text=True, timeout=120)
+        assert r.returncode == 0, f"{table} {step}: exit {r.returncode} {r.stderr[-300:]}"
+    from graph.store import AgentGraphStore
+    s = AgentGraphStore(db)
+    domain = {"skill": "SKILLS", "lesson": "LESSONS", "usermem": "USER"}[table]
+    query = {"skill": "times table", "lesson": "popup", "usermem": "home city"}[table]
+    assert s.search_memory(query, domain=domain), "the rebuilt index finds the row"
+    s.close()
+
+
 def test_the_store_closes_cleanly_twice(tmp_path):
     from graph.store import AgentGraphStore
     s = AgentGraphStore(str(tmp_path / "g.db"))
