@@ -114,13 +114,10 @@
 .tab:hover .tab-close, .tab.active .tab-close { opacity: 1; }
 .tab-close:hover { background: var(--surface-3); color: var(--text-1); }
 
-/* narrow tabs: icon only; the active one keeps its close button */
-@container (max-width: 84px) {
-  .tab-title { display: none; }
-  .tab-close { display: none; }
-}
+/* narrow tabs: inactive tabs drop their close button first, then the title; the active tab keeps its close button */
+@container (max-width: 96px) { .tab:not(.active) .tab-close { display: none; } }
+@container (max-width: 40px) { .tab-title { display: none; } }
 .tab.active { min-width: 72px; }
-@container (max-width: 84px) { .tab.active .tab-close { display: flex; } }
 
 /* agent tabs */
 .tab-agent-badge {
