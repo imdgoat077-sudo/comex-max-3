@@ -1540,7 +1540,7 @@ export default function ChatDrawer({
                   {skills.length === 0 ? (
                     <p className="brain-empty">No skills yet. Comex distills reusable skills after it handles something new.</p>
                   ) : skills.map(s => (
-                    <div key={s.id} className="brain-card">
+                    <div key={s.id} className={`brain-card ${s.status === 'demoted' ? 'card-demoted' : ''}`}>
                       <div className="card-header">
                         <span className="card-badge">{s.domain}</span>
                         <span className="card-key">{s.name}</span>
@@ -1549,10 +1549,28 @@ export default function ChatDrawer({
                         </button>
                       </div>
                       <p className="card-text">{s.description}</p>
+                      {s.kind === 'program' && (
+                        <p className="card-text card-note">
+                          {s.status === 'demoted' ? 'Not offered any more: it kept failing its checks.'
+                            : s.status === 'probation' ? 'On probation: offered, and trusted after it passes another check.'
+                              : 'Verified program.'}
+                          {(() => { try { const c = JSON.parse(s.check_json || '{}'); return c.type ? ` Checked by ${c.type.replace('_', ' ')}.` : ''; } catch { return ''; } })()}
+                          {s.task ? ` Learned from: “${s.task.slice(0, 90)}”.` : ''}
+                        </p>
+                      )}
                       {s.code_snippet && <pre className="card-code"><code>{s.code_snippet}</code></pre>}
                       <div className="card-metrics">
-                        <span>Used {s.usage_count || 0} times</span>
-                        <span>{s.success_count || 0} successes</span>
+                        {s.kind === 'program' ? (
+                          <>
+                            <span>Passed {s.success_count || 0} of {s.usage_count || 0} checks</span>
+                            {s.failure_count > 0 && <span>{s.failure_count} failed</span>}
+                          </>
+                        ) : (
+                          <>
+                            <span>Used {s.usage_count || 0} times</span>
+                            <span>{s.success_count || 0} successes</span>
+                          </>
+                        )}
                       </div>
                     </div>
                   ))}

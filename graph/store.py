@@ -25,6 +25,7 @@ def _stable_id(prefix: str, text: str) -> str:
 # A lesson keeps being offered while it helps. Once it has failed this often, and more often than it helped, it is
 # demoted: kept for the record, never injected again.
 LESSON_DEMOTE_FAILURES = 3
+SKILL_DEMOTE_FAILURES = 3
 
 logger = logging.getLogger(__name__)
 
@@ -1097,11 +1098,11 @@ class AgentGraphStore:
             return consolidated
 
     def find_skills_for_domain(self, domain: str, limit: int = 5) -> list[dict]:
-        """Find relevant skills for a given web domain."""
+        """Skills worth offering on a site (demoted ones are kept for inspection but never offered)."""
         with self._lock:
             query = """
             MATCH (s:Skill)
-            WHERE s.domain = $domain OR s.domain = $www OR s.domain = '*'
+            WHERE (s.domain = $domain OR s.domain = $www OR s.domain = '*') AND s.status <> 'demoted'
             RETURN s
             ORDER BY s.success_count DESC, s.usage_count DESC
             LIMIT $limit
@@ -1118,7 +1119,13 @@ class AgentGraphStore:
                     "description": s.get("description"),
                     "code_snippet": s.get("code_snippet"),
                     "usage_count": s.get("usage_count"),
-                    "success_count": s.get("success_count")
+                    "success_count": s.get("success_count"),
+                    "failure_count": s.get("failure_count") or 0,
+                    "kind": s.get("kind") or "recipe",
+                    "status": s.get("status") or "active",
+                    "check_json": s.get("check_json") or "",
+                    "task": s.get("task") or "",
+                    "source_run_id": s.get("source_run_id") or "",
                 })
             return skills
 
@@ -1487,14 +1494,96 @@ class AgentGraphStore:
                     self.conn.execute("MATCH (l:Lesson {id: $id}) WHERE l.status = 'probation' SET l.status = 'active'", {"id": lid})
 
     def record_skill_use(self, skill_ids: list, success: bool) -> None:
-        """Skills offered to a run: one more use, and one more success if the run succeeded."""
+        """
+        Recipe skills offered to a run: one more use, and one more success if the run succeeded. Program skills are not
+        touched here: they are credited only by an independent check of their result (record_program_skill_check).
+        """
         if not skill_ids:
             return
         with self._lock:
             for sid in skill_ids:
                 self.conn.execute(
-                    "MATCH (s:Skill {id: $id}) SET s.usage_count = s.usage_count + 1, s.success_count = s.success_count + $ok",
+                    "MATCH (s:Skill {id: $id}) WHERE s.kind <> 'program' "
+                    "SET s.usage_count = s.usage_count + 1, s.success_count = s.success_count + $ok",
                     {"id": sid, "ok": 1 if success else 0})
+
+    def save_program_skill(self, name: str, domain: str, description: str, code: str, check_json: str, task: str,
+                           run_id: str, agent_id: str | None = None) -> str:
+        """
+        Save a program whose result an independent check confirmed. Saving the same name on the same site again replaces
+        its code with the newly verified version, which starts on probation with that one verified success.
+        """
+        domain = (domain or "*").lower().removeprefix("www.")
+        name = (name or "").strip()[:80]
+        if not name or not code.strip():
+            raise ValueError("a program skill needs a name and code")
+        skill_id = _stable_id("pskl", f"{domain}:{name.lower()}")
+        with self._lock:
+            now = _utcnow()
+            self.conn.execute(
+                """
+                MERGE (s:Skill {id: $id})
+                SET s.name = $name, s.domain = $domain, s.description = $description, s.code_snippet = $code,
+                    s.kind = 'program', s.status = 'probation', s.usage_count = 1, s.success_count = 1, s.failure_count = 0,
+                    s.check_json = $check, s.task = $task, s.source_run_id = $run, s.source_agent_id = $agent,
+                    s.updated_at = $now, s.created_at = coalesce(s.created_at, $now)
+                """,
+                {"id": skill_id, "name": name, "domain": domain, "description": (description or "")[:600], "code": code[:20000],
+                 "check": (check_json or "")[:4000], "task": (task or "")[:600], "run": run_id or "", "agent": agent_id or "",
+                 "now": now})
+        return skill_id
+
+    def record_program_skill_check(self, skill_ids: list, passed: bool) -> None:
+        """
+        The verdict of an independent check on a program that used these skills. A pass is a success (two take a skill
+        off probation); a fail is a failure, and a skill that fails at least SKILL_DEMOTE_FAILURES times and more often
+        than it succeeds is demoted: kept for inspection, never offered again.
+        """
+        if not skill_ids:
+            return
+        with self._lock:
+            for sid in skill_ids:
+                self.conn.execute(
+                    "MATCH (s:Skill {id: $id}) WHERE s.kind = 'program' SET s.usage_count = s.usage_count + 1, "
+                    "s.success_count = s.success_count + $ok, s.failure_count = s.failure_count + $bad, s.updated_at = $now",
+                    {"id": sid, "ok": 1 if passed else 0, "bad": 0 if passed else 1, "now": _utcnow()})
+                self.conn.execute(
+                    "MATCH (s:Skill {id: $id}) WHERE s.failure_count >= $n AND s.failure_count > s.success_count "
+                    "SET s.status = 'demoted'", {"id": sid, "n": SKILL_DEMOTE_FAILURES})
+                if passed:
+                    self.conn.execute("MATCH (s:Skill {id: $id}) WHERE s.status = 'probation' AND s.success_count >= 2 "
+                                      "SET s.status = 'active'", {"id": sid})
+
+    def list_skills(self, limit: int = 50) -> list[dict]:
+        """Every skill, newest first, for the Memory view: demoted ones included (marked), so they can be inspected."""
+        keys = ("id", "name", "domain", "description", "code_snippet", "usage_count", "success_count", "failure_count",
+                "kind", "status", "check_json", "task", "source_run_id")
+        with self._lock:
+            res = self.conn.execute("MATCH (s:Skill) RETURN s ORDER BY s.updated_at DESC LIMIT $n", {"n": int(limit)})
+            out = []
+            while res.has_next():
+                sk = res.get_next()[0]
+                row = {k: sk.get(k) for k in keys}
+                row["kind"] = row["kind"] or "recipe"
+                row["status"] = row["status"] or "active"
+                row["failure_count"] = row["failure_count"] or 0
+                out.append(row)
+            return out
+
+    def get_program_skills(self, names: list, domain: str) -> list[dict]:
+        """Program skills by name for this site (or any site), demoted ones excluded."""
+        bare = (domain or "").lower().removeprefix("www.")
+        out = []
+        with self._lock:
+            for name in names or []:
+                res = self.conn.execute(
+                    "MATCH (s:Skill) WHERE s.kind = 'program' AND lower(s.name) = $n AND (s.domain = $d OR s.domain = '*') "
+                    "AND s.status <> 'demoted' RETURN s.id, s.name, s.code_snippet, s.domain LIMIT 1",
+                    {"n": str(name).strip().lower(), "d": bare})
+                if res.has_next():
+                    sid, sname, code, sdom = res.get_next()
+                    out.append({"id": sid, "name": sname, "code": code, "domain": sdom})
+        return out
 
     def upsert_conversation_summary(self, conversation_id: str, title: str, summary: str) -> str:
         """The compacted summary of a finished chat, as an artifact with a fixed id: compacting twice updates it."""

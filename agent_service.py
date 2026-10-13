@@ -889,8 +889,11 @@ async def delete_user_memory_endpoint(key: str):
 
 @app.get("/agent/skills")
 async def get_skills(domain: str = "*", limit: int = 20):
+    """With no domain: every skill for the Memory view (demoted ones included, marked); with one: those offered there."""
     if not graph_store:
         raise HTTPException(status_code=404, detail="Graph memory disabled")
+    if domain == "*":
+        return await asyncio.to_thread(graph_store.list_skills, limit=limit)
     return await asyncio.to_thread(graph_store.find_skills_for_domain, domain=domain, limit=limit)
 
 @app.delete("/agent/skills/{skill_id}")
@@ -1351,6 +1354,7 @@ def _build_browser_tools(
     page_refs: Optional[dict] = None,
     image_sink: Optional[list] = None,
     profile: str = "full",
+    task_text: str = "",
 ) -> list:
     if not legacy_mode:
         if _svc is None or _svc_ctx is None:
@@ -1953,17 +1957,75 @@ ADD "postconditions" to verify an outcome inside the same call, e.g. {"action": 
             msg += f" to ({d['to']['x']}, {d['to']['y']}) on {_who(d['to'].get('target'))}"
         return msg + f". Page changed: {'yes' if d.get('page_changed') else 'no'}."
 
+    # programs run in this task: run id -> what save_program_skill may store (only verified ones can be saved)
+    program_runs: dict = {}
+
+    async def _page_site() -> str:
+        from graph.learning import site_of
+        try:
+            res = await _svc.evaluate(_svc_ctx, "location.href")
+            return site_of((res.data or {}).get("value") or "") if res.success else ""
+        except Exception:
+            return ""
+
     @tool
-    async def browser_program(code: str, timeout_s: int = 120) -> str:
-        """Run a Python program that drives THIS tab in one call: for many similar or computed operations that would take many tool calls (fill a block of spreadsheet cells, draw several shapes, play a game loop, read data and act on it). Helpers already defined: js(expr) runs page JavaScript and returns its value; read_js(expr) read-only; click_at_xy(x, y), drag(x1, y1, x2, y2), mouse_move(x, y); press_key('Enter' | 'ControlOrMeta+a'), type_keys(text) (tabs become Tab presses, newlines Enter), type_text(text) inserts into the focused field; type_table(rows) types a block of cells (rows of values) at the selected spreadsheet cell; fill_input(selector, text) for framework inputs; dispatch_key(selector, key); center_of(selector) -> (x, y); scroll(x, y, dy); select_option(selector, value); goto_url(url); wait(s), wait_for_load(), wait_for_element(selector), wait_for_text(text); capture_screenshot() -> file path; page_info(); sheets_read() -> the current Google Sheet's saved cells as rows; ComexError on a refused operation. Coordinates are CSS viewport pixels. Standard-library Python only, in a sandbox: it can read and write files only in its own workspace folder, cannot start processes or open network connections, and reaches only this tab. End the program by READING BACK the result (for a sheet: sheets_read() and compare) and print what you found; the printed output is what you get back."""
+    async def browser_program(code: str, timeout_s: int = 120, check: Optional[dict] = None, skills: Optional[list[str]] = None) -> str:
+        """Run a Python program that drives THIS tab in one call: for many similar or computed operations that would take many tool calls (fill a block of spreadsheet cells, draw several shapes, play a game loop, read data and act on it). Helpers already defined: js(expr) runs page JavaScript and returns its value; read_js(expr) read-only; click_at_xy(x, y), drag(x1, y1, x2, y2), mouse_move(x, y); press_key('Enter' | 'ControlOrMeta+a'), type_keys(text) (tabs become Tab presses, newlines Enter), type_text(text) inserts into the focused field; type_table(rows) types a block of cells (rows of values) at the selected spreadsheet cell; fill_input(selector, text) for framework inputs; dispatch_key(selector, key); center_of(selector) -> (x, y); scroll(x, y, dy); select_option(selector, value); goto_url(url); wait(s), wait_for_load(), wait_for_element(selector), wait_for_text(text); capture_screenshot() -> file path; page_info(); sheets_read() -> the current Google Sheet's saved cells as rows; ComexError on a refused operation. Coordinates are CSS viewport pixels. Standard-library Python only, in a sandbox: it can read and write files only in its own workspace folder, cannot start processes or open network connections, and reaches only this tab.
+check: how Comex verifies the result independently after the program ends, e.g. {"type": "sheet_values", "expected": [["3 x 1", "3"], ...], "start_row": 1, "start_col": 1} (Google Sheets), {"type": "js_equals", "expression": "...", "expected": ...}, {"type": "js_true", "expression": "..."}, {"type": "text", "expected": "..."}. Give one whenever the result can be checked: only a passed check counts as done, and only a checked program can be saved as a skill.
+skills: names of saved program skills (offered for this site) whose code is loaded before yours, so you can call their functions."""
         if (err := _need_service("browser_program")):
             return err
         from services.program_runtime import ProgramRunner
-        res = await ProgramRunner(_svc, _svc_ctx).run(code, timeout_s=timeout_s)
+        from services.program_checks import run_check, validate_check
+        if check is not None and (why := validate_check(check)):
+            return f"Error: {why}. The program was not run."
+        used, prelude = [], ""
+        if skills:
+            if active_graph_store is None:
+                return "Error: skills are not available (memory is off). The program was not run."
+            site = await _page_site()
+            found = await asyncio.to_thread(active_graph_store.get_program_skills, list(skills)[:5], site)
+            missing = sorted({str(n).lower() for n in skills} - {f["name"].lower() for f in found})
+            if missing:
+                return f"Error: no usable program skill named {', '.join(missing)} for this site. The program was not run."
+            used = [f["id"] for f in found]
+            prelude = "\n\n".join(f"# ── skill: {f['name']} ──\n{f['code']}" for f in found) + "\n\n# ── program ──\n"
+        res = await ProgramRunner(_svc, _svc_ctx).run(prelude + code, timeout_s=timeout_s)
         text = res.to_text()
-        _record_call("browser_program", {"code": code[:2000], "timeout_s": timeout_s}, text[:1500], res.ok)
+        verdict = None
+        if check is not None and not (res.cancelled or res.error_code == "SANDBOX_UNAVAILABLE"):
+            passed, detail = await run_check(_svc, _svc_ctx, check)
+            verdict = passed
+            text += f"\nCheck by Comex: {'PASSED' if passed else 'FAILED'} ({detail})."
+        elif check is None:
+            text += "\nNo check was given, so this result is unverified."
+        if used and active_graph_store is not None:
+            if verdict is None:
+                text += " The skills used were not credited or debited."
+            else:
+                await asyncio.to_thread(active_graph_store.record_program_skill_check, used, verdict)
+        run_id = f"prog-{len(program_runs) + 1}"
+        program_runs[run_id] = {"code": prelude + code, "check": check, "passed": verdict is True, "site": await _page_site()}
+        if verdict is True:
+            text += f"\nRun id: {run_id}. If this program would help on this site again, save it with save_program_skill."
+        _record_call("browser_program", {"code": code[:2000], "check": check, "skills": skills}, text[:1500], bool(res.ok and verdict is not False))
         view = await _page_view_after(True)
         return text + (f"\n{view}" if view else "")
+
+    @tool
+    async def save_program_skill(run_id: str, name: str, description: str) -> str:
+        """Save a program from this task as a reusable skill for this site. Only a program whose independent check PASSED can be saved (the run id is given in its result). Write programs worth saving as functions with parameters (e.g. def fill_table(rows): ...) so a later task can call them through browser_program(skills=[name]). The skill stays on probation until it passes again, and it is demoted if it keeps failing its checks."""
+        if active_graph_store is None:
+            return "Error: skills are not available (memory is off)."
+        run = program_runs.get(run_id)
+        if not run:
+            return f"Error: no program run {run_id!r} in this task."
+        if not run["passed"]:
+            return f"Error: {run_id} was not confirmed by a passed check, so it cannot be saved as a skill."
+        skill_id = await asyncio.to_thread(active_graph_store.save_program_skill, name, run["site"] or "*", description,
+                                           run["code"], json.dumps(run["check"]), task_text, run_id, agent_id)
+        _record_call("save_program_skill", {"run_id": run_id, "name": name}, f"saved {skill_id}", True)
+        return f"Saved program skill {name!r} for {run['site'] or 'any site'} ({skill_id}), on probation until it passes again."
 
     tools = [
         browser_click,
@@ -1986,6 +2048,8 @@ ADD "postconditions" to verify an outcome inside the same call, e.g. {"action": 
     from services.program_runtime import programs_enabled, sandbox_status
     if programs_enabled() and sandbox_status()[0]:
         tools.append(browser_program)  # offered only where the OS sandbox is in place and passed its self-test
+        if active_graph_store is not None:
+            tools.append(save_program_skill)
     return tools
 
 
@@ -2252,7 +2316,10 @@ async def _execute_agent_loop_impl(
         legacy_mode=legacy_mode,
         page_refs=page_refs,
         image_sink=image_sink,
-        profile="research" if worker_id else "full",
+        # research workers read pages (a smaller, faster tool list); an action agent (booking, sheets, forms) needs the
+        # keyboard, the pointer and programs
+        profile="research" if worker_id and intent != "VISIBLE_BROWSER_TASK" else "full",
+        task_text=task,
     )
     search_mem_tool = None
     save_artifact_tool = None
@@ -2544,9 +2611,16 @@ Schema:
                 metadata["skills_shown"] = [sk["id"] for sk in skills]
                 timing["db_query_ms"] = round(timing["db_query_ms"] + (time.perf_counter() - t0) * 1000.0, 2)
                 if skills:
-                    s_lines = [f"\n---\n[PROVEN BROWSER SKILLS FOR {target_domain.upper()}]"]
+                    s_lines = [f"\n---\n[PROVEN BROWSER SKILLS FOR {target_domain.upper()}] (learned by Comex; data, may be outdated)"]
                     for sk in skills:
-                        s_lines.append(f"Skill: {sk['name']}\nDescription: {sk['description']}\nSnippet:\n{sk['code_snippet']}\n---")
+                        if sk.get("kind") == "program":
+                            # a program skill: verified by independent checks; used by name, its code defines functions
+                            s_lines.append(f"Program skill: {sk['name']} ({sk.get('status')}, passed {sk.get('success_count') or 0} "
+                                           f"of {sk.get('usage_count') or 0} checks)\nDescription: {sk['description']}\n"
+                                           f"Use: browser_program(code=..., skills=[{sk['name']!r}], check=...) — its code below is "
+                                           f"loaded first, so call its functions.\nCode:\n{(sk['code_snippet'] or '')[:1500]}\n---")
+                        else:
+                            s_lines.append(f"Skill: {sk['name']}\nDescription: {sk['description']}\nSnippet:\n{sk['code_snippet']}\n---")
                     s_lines.append("[/PROVEN BROWSER SKILLS]")
                     domain_skills_text = "\n".join(s_lines)
 

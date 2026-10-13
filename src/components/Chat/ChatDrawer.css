@@ -1060,3 +1060,7 @@
 .brain-card.card-dim { opacity: 0.55; }
 /* six memory sections: wrap rather than hide one off the edge */
 .brain-nav-tabs { flex-wrap: wrap; row-gap: 4px; }
+
+/* program skills in Memory: a demoted skill stays visible (for inspection) but reads as inactive */
+.brain-card.card-demoted { opacity: 0.6; }
+.card-note { color: var(--text-3); }

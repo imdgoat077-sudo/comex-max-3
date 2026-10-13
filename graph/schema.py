@@ -3,7 +3,7 @@ DDL definitions and migration runner for the Comex Agent Graph Memory.
 Uses Kuzu's Cypher-like DDL.
 """
 
-SCHEMA_VERSION = "5"
+SCHEMA_VERSION = "6"
 
 NODE_TABLES = [
     """
@@ -242,6 +242,13 @@ def run_migrations(conn) -> None:
     _safe_add_column(conn, "Artifact", "source_url", "STRING", "''")
     _safe_add_column(conn, "Artifact", "source_run_id", "STRING", "''")
     _safe_add_column(conn, "Artifact", "source_task_id", "STRING", "''")
+    # v6: program skills (verified Python programs) next to recipe skills, with evidence and status
+    _safe_add_column(conn, "Skill", "kind", "STRING", "'recipe'")
+    _safe_add_column(conn, "Skill", "status", "STRING", "'active'")
+    _safe_add_column(conn, "Skill", "failure_count", "INT64", "0")
+    _safe_add_column(conn, "Skill", "check_json", "STRING", "''")
+    _safe_add_column(conn, "Skill", "task", "STRING", "''")
+    _safe_add_column(conn, "Skill", "source_run_id", "STRING", "''")
 
     # Upsert schema version
     conn.execute(
