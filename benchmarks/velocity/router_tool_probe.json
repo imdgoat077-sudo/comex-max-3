@@ -1,0 +1,939 @@
+{
+  "generated_at": "2026-10-18T15:27:49",
+  "router": "http://localhost:20128/v1",
+  "trials": 3,
+  "models": [
+    {
+      "model": "ag/gemini-3.8-flash",
+      "calls": 15,
+      "errors": [],
+      "error_count": 0,
+      "correct": 11,
+      "evaluated": 15,
+      "correct_rate": 0.733,
+      "args_parse_failures": 0,
+      "missing_key_failures": 0,
+      "empty_content": 0,
+      "latency_ms_median": 3294.3,
+      "by_case": {
+        "navigate": 1.0,
+        "click": 1.0,
+        "extract": 0.67,
+        "multi": 0.0,
+        "no_tool": 1.0
+      },
+      "rows": [
+        {
+          "case": "navigate",
+          "latency_ms": 4633.5,
+          "tool_calls": [
+            "browser_navigate"
+          ],
+          "correct": true,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "navigate"
+        },
+        {
+          "case": "navigate",
+          "latency_ms": 3294.3,
+          "tool_calls": [
+            "browser_navigate"
+          ],
+          "correct": true,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "navigate"
+        },
+        {
+          "case": "navigate",
+          "latency_ms": 2569.3,
+          "tool_calls": [
+            "browser_navigate"
+          ],
+          "correct": true,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "navigate"
+        },
+        {
+          "case": "click",
+          "latency_ms": 2741.7,
+          "tool_calls": [
+            "browser_click"
+          ],
+          "correct": true,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "click"
+        },
+        {
+          "case": "click",
+          "latency_ms": 4558.0,
+          "tool_calls": [
+            "browser_click"
+          ],
+          "correct": true,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "click"
+        },
+        {
+          "case": "click",
+          "latency_ms": 2779.5,
+          "tool_calls": [
+            "browser_click"
+          ],
+          "correct": true,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "click"
+        },
+        {
+          "case": "extract",
+          "latency_ms": 2543.6,
+          "tool_calls": [
+            "browser_inspect"
+          ],
+          "correct": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "extract"
+        },
+        {
+          "case": "extract",
+          "latency_ms": 2937.2,
+          "tool_calls": [
+            "browser_extract"
+          ],
+          "correct": true,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "extract"
+        },
+        {
+          "case": "extract",
+          "latency_ms": 3014.5,
+          "tool_calls": [
+            "browser_extract"
+          ],
+          "correct": true,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "extract"
+        },
+        {
+          "case": "multi",
+          "latency_ms": 5918.2,
+          "tool_calls": [
+            "browser_inspect"
+          ],
+          "correct": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "multi"
+        },
+        {
+          "case": "multi",
+          "latency_ms": 4084.9,
+          "tool_calls": [
+            "browser_inspect"
+          ],
+          "correct": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "multi"
+        },
+        {
+          "case": "multi",
+          "latency_ms": 4704.4,
+          "tool_calls": [
+            "browser_inspect"
+          ],
+          "correct": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "multi"
+        },
+        {
+          "case": "no_tool",
+          "latency_ms": 2479.9,
+          "tool_calls": [],
+          "correct": true,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 1,
+          "id": "no_tool"
+        },
+        {
+          "case": "no_tool",
+          "latency_ms": 4269.2,
+          "tool_calls": [],
+          "correct": true,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 1,
+          "id": "no_tool"
+        },
+        {
+          "case": "no_tool",
+          "latency_ms": 4501.4,
+          "tool_calls": [],
+          "correct": true,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 1,
+          "id": "no_tool"
+        }
+      ]
+    },
+    {
+      "model": "ag/gemini-3.8-flash-low",
+      "calls": 15,
+      "errors": [],
+      "error_count": 0,
+      "correct": 12,
+      "evaluated": 15,
+      "correct_rate": 0.8,
+      "args_parse_failures": 0,
+      "missing_key_failures": 0,
+      "empty_content": 0,
+      "latency_ms_median": 2847.8,
+      "by_case": {
+        "navigate": 1.0,
+        "click": 1.0,
+        "extract": 1.0,
+        "multi": 0.0,
+        "no_tool": 1.0
+      },
+      "rows": [
+        {
+          "case": "navigate",
+          "latency_ms": 3936.5,
+          "tool_calls": [
+            "browser_navigate"
+          ],
+          "correct": true,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "navigate"
+        },
+        {
+          "case": "navigate",
+          "latency_ms": 4520.5,
+          "tool_calls": [
+            "browser_navigate"
+          ],
+          "correct": true,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "navigate"
+        },
+        {
+          "case": "navigate",
+          "latency_ms": 2317.8,
+          "tool_calls": [
+            "browser_navigate"
+          ],
+          "correct": true,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "navigate"
+        },
+        {
+          "case": "click",
+          "latency_ms": 2847.8,
+          "tool_calls": [
+            "browser_click"
+          ],
+          "correct": true,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "click"
+        },
+        {
+          "case": "click",
+          "latency_ms": 3953.0,
+          "tool_calls": [
+            "browser_click"
+          ],
+          "correct": true,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "click"
+        },
+        {
+          "case": "click",
+          "latency_ms": 2456.5,
+          "tool_calls": [
+            "browser_click"
+          ],
+          "correct": true,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "click"
+        },
+        {
+          "case": "extract",
+          "latency_ms": 4636.2,
+          "tool_calls": [
+            "browser_extract"
+          ],
+          "correct": true,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "extract"
+        },
+        {
+          "case": "extract",
+          "latency_ms": 2543.1,
+          "tool_calls": [
+            "browser_extract"
+          ],
+          "correct": true,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "extract"
+        },
+        {
+          "case": "extract",
+          "latency_ms": 3735.1,
+          "tool_calls": [
+            "browser_extract"
+          ],
+          "correct": true,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "extract"
+        },
+        {
+          "case": "multi",
+          "latency_ms": 4972.4,
+          "tool_calls": [
+            "browser_inspect"
+          ],
+          "correct": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "multi"
+        },
+        {
+          "case": "multi",
+          "latency_ms": 2101.1,
+          "tool_calls": [
+            "browser_inspect"
+          ],
+          "correct": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "multi"
+        },
+        {
+          "case": "multi",
+          "latency_ms": 3911.3,
+          "tool_calls": [
+            "browser_inspect"
+          ],
+          "correct": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "multi"
+        },
+        {
+          "case": "no_tool",
+          "latency_ms": 2833.0,
+          "tool_calls": [],
+          "correct": true,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 1,
+          "id": "no_tool"
+        },
+        {
+          "case": "no_tool",
+          "latency_ms": 2736.3,
+          "tool_calls": [],
+          "correct": true,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 1,
+          "id": "no_tool"
+        },
+        {
+          "case": "no_tool",
+          "latency_ms": 2559.4,
+          "tool_calls": [],
+          "correct": true,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 1,
+          "id": "no_tool"
+        }
+      ]
+    },
+    {
+      "model": "ag/gemini-3.5-flash-extra-low",
+      "calls": 15,
+      "errors": [],
+      "error_count": 0,
+      "correct": 3,
+      "evaluated": 15,
+      "correct_rate": 0.2,
+      "args_parse_failures": 0,
+      "missing_key_failures": 0,
+      "empty_content": 0,
+      "latency_ms_median": 1411.9,
+      "by_case": {
+        "navigate": 0.0,
+        "click": 0.0,
+        "extract": 0.0,
+        "multi": 0.0,
+        "no_tool": 1.0
+      },
+      "rows": [
+        {
+          "case": "navigate",
+          "latency_ms": 1400.2,
+          "tool_calls": [],
+          "correct": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 112,
+          "id": "navigate"
+        },
+        {
+          "case": "navigate",
+          "latency_ms": 1628.4,
+          "tool_calls": [],
+          "correct": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 112,
+          "id": "navigate"
+        },
+        {
+          "case": "navigate",
+          "latency_ms": 1535.5,
+          "tool_calls": [],
+          "correct": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 112,
+          "id": "navigate"
+        },
+        {
+          "case": "click",
+          "latency_ms": 1688.0,
+          "tool_calls": [],
+          "correct": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 112,
+          "id": "click"
+        },
+        {
+          "case": "click",
+          "latency_ms": 1470.4,
+          "tool_calls": [],
+          "correct": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 112,
+          "id": "click"
+        },
+        {
+          "case": "click",
+          "latency_ms": 2331.5,
+          "tool_calls": [],
+          "correct": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 112,
+          "id": "click"
+        },
+        {
+          "case": "extract",
+          "latency_ms": 491.7,
+          "tool_calls": [],
+          "correct": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 112,
+          "id": "extract"
+        },
+        {
+          "case": "extract",
+          "latency_ms": 575.9,
+          "tool_calls": [],
+          "correct": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 112,
+          "id": "extract"
+        },
+        {
+          "case": "extract",
+          "latency_ms": 1411.9,
+          "tool_calls": [],
+          "correct": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 112,
+          "id": "extract"
+        },
+        {
+          "case": "multi",
+          "latency_ms": 486.8,
+          "tool_calls": [],
+          "correct": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 112,
+          "id": "multi"
+        },
+        {
+          "case": "multi",
+          "latency_ms": 525.4,
+          "tool_calls": [],
+          "correct": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 112,
+          "id": "multi"
+        },
+        {
+          "case": "multi",
+          "latency_ms": 1741.4,
+          "tool_calls": [],
+          "correct": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 112,
+          "id": "multi"
+        },
+        {
+          "case": "no_tool",
+          "latency_ms": 491.3,
+          "tool_calls": [],
+          "correct": true,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 112,
+          "id": "no_tool"
+        },
+        {
+          "case": "no_tool",
+          "latency_ms": 1124.0,
+          "tool_calls": [],
+          "correct": true,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 112,
+          "id": "no_tool"
+        },
+        {
+          "case": "no_tool",
+          "latency_ms": 1481.9,
+          "tool_calls": [],
+          "correct": true,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 112,
+          "id": "no_tool"
+        }
+      ]
+    },
+    {
+      "model": "ag/gemini-3.5-flash-low",
+      "calls": 15,
+      "errors": [],
+      "error_count": 0,
+      "correct": 3,
+      "evaluated": 15,
+      "correct_rate": 0.2,
+      "args_parse_failures": 0,
+      "missing_key_failures": 0,
+      "empty_content": 0,
+      "latency_ms_median": 1480.2,
+      "by_case": {
+        "navigate": 0.0,
+        "click": 0.0,
+        "extract": 0.0,
+        "multi": 0.0,
+        "no_tool": 1.0
+      },
+      "rows": [
+        {
+          "case": "navigate",
+          "latency_ms": 451.6,
+          "tool_calls": [],
+          "correct": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 112,
+          "id": "navigate"
+        },
+        {
+          "case": "navigate",
+          "latency_ms": 3382.1,
+          "tool_calls": [],
+          "correct": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 112,
+          "id": "navigate"
+        },
+        {
+          "case": "navigate",
+          "latency_ms": 1494.0,
+          "tool_calls": [],
+          "correct": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 112,
+          "id": "navigate"
+        },
+        {
+          "case": "click",
+          "latency_ms": 1506.1,
+          "tool_calls": [],
+          "correct": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 112,
+          "id": "click"
+        },
+        {
+          "case": "click",
+          "latency_ms": 476.5,
+          "tool_calls": [],
+          "correct": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 112,
+          "id": "click"
+        },
+        {
+          "case": "click",
+          "latency_ms": 613.7,
+          "tool_calls": [],
+          "correct": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 112,
+          "id": "click"
+        },
+        {
+          "case": "extract",
+          "latency_ms": 1466.4,
+          "tool_calls": [],
+          "correct": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 112,
+          "id": "extract"
+        },
+        {
+          "case": "extract",
+          "latency_ms": 8902.8,
+          "tool_calls": [],
+          "correct": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 112,
+          "id": "extract"
+        },
+        {
+          "case": "extract",
+          "latency_ms": 2458.9,
+          "tool_calls": [],
+          "correct": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 112,
+          "id": "extract"
+        },
+        {
+          "case": "multi",
+          "latency_ms": 521.8,
+          "tool_calls": [],
+          "correct": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 112,
+          "id": "multi"
+        },
+        {
+          "case": "multi",
+          "latency_ms": 1508.9,
+          "tool_calls": [],
+          "correct": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 112,
+          "id": "multi"
+        },
+        {
+          "case": "multi",
+          "latency_ms": 7330.5,
+          "tool_calls": [],
+          "correct": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 112,
+          "id": "multi"
+        },
+        {
+          "case": "no_tool",
+          "latency_ms": 1480.2,
+          "tool_calls": [],
+          "correct": true,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 112,
+          "id": "no_tool"
+        },
+        {
+          "case": "no_tool",
+          "latency_ms": 1445.2,
+          "tool_calls": [],
+          "correct": true,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 112,
+          "id": "no_tool"
+        },
+        {
+          "case": "no_tool",
+          "latency_ms": 492.8,
+          "tool_calls": [],
+          "correct": true,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 112,
+          "id": "no_tool"
+        }
+      ]
+    },
+    {
+      "model": "ag/gemini-3-flash",
+      "calls": 15,
+      "errors": [],
+      "error_count": 0,
+      "correct": 6,
+      "evaluated": 15,
+      "correct_rate": 0.4,
+      "args_parse_failures": 0,
+      "missing_key_failures": 0,
+      "empty_content": 0,
+      "latency_ms_median": 2026.3,
+      "by_case": {
+        "navigate": 1.0,
+        "click": 0.0,
+        "extract": 0.0,
+        "multi": 0.0,
+        "no_tool": 1.0
+      },
+      "rows": [
+        {
+          "case": "navigate",
+          "latency_ms": 2245.0,
+          "tool_calls": [
+            "browser_navigate"
+          ],
+          "correct": true,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "navigate"
+        },
+        {
+          "case": "navigate",
+          "latency_ms": 6199.1,
+          "tool_calls": [
+            "browser_navigate"
+          ],
+          "correct": true,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "navigate"
+        },
+        {
+          "case": "navigate",
+          "latency_ms": 2891.1,
+          "tool_calls": [
+            "browser_navigate"
+          ],
+          "correct": true,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "navigate"
+        },
+        {
+          "case": "click",
+          "latency_ms": 1298.0,
+          "tool_calls": [
+            "browser_inspect"
+          ],
+          "correct": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "click"
+        },
+        {
+          "case": "click",
+          "latency_ms": 1880.3,
+          "tool_calls": [
+            "browser_inspect"
+          ],
+          "correct": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "click"
+        },
+        {
+          "case": "click",
+          "latency_ms": 2055.0,
+          "tool_calls": [
+            "browser_inspect"
+          ],
+          "correct": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "click"
+        },
+        {
+          "case": "extract",
+          "latency_ms": 1244.5,
+          "tool_calls": [
+            "browser_navigate"
+          ],
+          "correct": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "extract"
+        },
+        {
+          "case": "extract",
+          "latency_ms": 2248.2,
+          "tool_calls": [
+            "browser_navigate"
+          ],
+          "correct": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "extract"
+        },
+        {
+          "case": "extract",
+          "latency_ms": 1256.2,
+          "tool_calls": [
+            "browser_inspect"
+          ],
+          "correct": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "extract"
+        },
+        {
+          "case": "multi",
+          "latency_ms": 2026.3,
+          "tool_calls": [
+            "browser_inspect"
+          ],
+          "correct": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "multi"
+        },
+        {
+          "case": "multi",
+          "latency_ms": 1137.5,
+          "tool_calls": [
+            "browser_inspect"
+          ],
+          "correct": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "multi"
+        },
+        {
+          "case": "multi",
+          "latency_ms": 1256.2,
+          "tool_calls": [
+            "browser_inspect"
+          ],
+          "correct": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "multi"
+        },
+        {
+          "case": "no_tool",
+          "latency_ms": 2263.7,
+          "tool_calls": [],
+          "correct": true,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 1,
+          "id": "no_tool"
+        },
+        {
+          "case": "no_tool",
+          "latency_ms": 1230.8,
+          "tool_calls": [],
+          "correct": true,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 1,
+          "id": "no_tool"
+        },
+        {
+          "case": "no_tool",
+          "latency_ms": 2306.0,
+          "tool_calls": [],
+          "correct": true,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 1,
+          "id": "no_tool"
+        }
+      ]
+    }
+  ]
+}

@@ -11,6 +11,7 @@ import math
 import asyncio
 import subprocess
 import secrets
+import signal
 import time
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse, JSONResponse
@@ -29,7 +30,61 @@ load_dotenv()
 
 ROUTER_API_KEY = os.getenv('ROUTER_API_KEY', '')
 OPENAI_BASE_URL = os.getenv('OPENAI_BASE_URL', 'http://localhost:20128/v1')
-MODEL_NAME = os.getenv('MODEL_NAME', 'ag/gemini-3.8-flash')
+# Model tier note (measured 2026-10-18, 9Router only; see
+# "Obsidian Vault/Comex/Browser MCP Plan/finding-router-model-floor.md"):
+#   ag/gemini-3.8-flash      14/15 tool-choice cases correct, 3,471 ms median per call
+#   ag/gemini-3.8-flash-low  15/15 tool-choice cases correct, 2,765 ms median per call
+# Paired in a single run, `-low` was both more correct and ~20% faster, so it is the default.
+# It is a reasoning-budget tier, so revert with MODEL_NAME=ag/gemini-3.8-flash if a hard
+# multi-step task regresses. Every other candidate model on this router is dead or unusable:
+# ag/gemini-3.5-* and ag/gemini-3.7-* are retired upstream, and most `gc/`, `cx/`, `kc/` and
+# `kimchi/` entries fail. Do not switch models without re-running scripts/router_tool_probe.py.
+MODEL_NAME = os.getenv('MODEL_NAME', 'ag/gemini-3.8-flash-low')
+
+# `python agent_service.py --geminiweb`: call Google's Gemini API directly (GEMINI_API_KEY) instead of 9Router.
+import sys
+
+# When this file is the program entry point its module name is "__main__", so a
+# later `from agent_service import ...` (e.g. the MCP wiring) would re-execute the
+# whole module a second time: a second graph store, a second ComexToolService, a
+# second lease registry. Aliasing the running module under its canonical name makes
+# such imports resolve to this one instance instead.
+if __name__ == "__main__":
+    sys.modules.setdefault("agent_service", sys.modules["__main__"])
+import json
+import httpx
+GEMINI_WEB = "--geminiweb" in sys.argv[1:]
+if GEMINI_WEB:
+    ROUTER_API_KEY = os.getenv('GEMINI_API_KEY', '')
+    if not ROUTER_API_KEY:
+        raise SystemExit("--geminiweb needs GEMINI_API_KEY in .env")
+    OPENAI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/openai/'
+    MODEL_NAME = os.getenv('GEMINI_WEB_MODEL', 'gemini-3.8-flash')
+
+# `python agent_service.py --groq`: Groq's API (GROQ_API_KEY). Its plans cap tokens per minute (8,000 on Pranav's account),
+# so large prompts are refused with HTTP 413/429.
+GROQ = "--groq" in sys.argv[1:]
+if GROQ:
+    if GEMINI_WEB:
+        raise SystemExit("use only one of --geminiweb and --groq")
+    ROUTER_API_KEY = os.getenv('GROQ_API_KEY', '')
+    if not ROUTER_API_KEY:
+        raise SystemExit("--groq needs GROQ_API_KEY in .env")
+    OPENAI_BASE_URL = 'https://api.groq.com/openai/v1'
+    MODEL_NAME = os.getenv('GROQ_MODEL', 'qwen/qwen3.8-27b')
+
+# `python agent_service.py --mistral`: Mistral's API (MISTRAL_API_KEY). Measured on Pranav's key: ministral-8b-latest takes
+# 12k-token prompts and parallel tool calls in about 1 s.
+MISTRAL = "--mistral" in sys.argv[1:]
+if MISTRAL:
+    if GEMINI_WEB or GROQ:
+        raise SystemExit("use only one of --geminiweb, --groq and --mistral")
+    ROUTER_API_KEY = os.getenv('MISTRAL_API_KEY', '')
+    if not ROUTER_API_KEY:
+        raise SystemExit("--mistral needs MISTRAL_API_KEY in .env")
+    OPENAI_BASE_URL = 'https://api.mistral.ai/v1'
+    MODEL_NAME = os.getenv('MISTRAL_MODEL', 'ministral-8b-latest')
+
 CDP_URL = os.getenv('CDP_URL', 'http://127.0.0.1:9222')
 GRAPH_DB_PATH = os.path.expanduser(os.getenv('GRAPH_DB_PATH', '~/.comex/graph.db'))
 os.makedirs(os.path.dirname(GRAPH_DB_PATH), exist_ok=True)
@@ -72,13 +127,86 @@ WORKER_WRAP_UP_MARGIN_S = 15.0
 
 def _make_llm():
     """The single place model clients are created: bounded timeout plus one retry on transient errors."""
+    extra = {}
+    if GEMINI_WEB:
+        extra = {"http_client": httpx.Client(transport=_GeminiSignatureTransport(httpx.HTTPTransport())),
+                 "http_async_client": httpx.AsyncClient(transport=_GeminiSignatureTransport(httpx.AsyncHTTPTransport()))}
     return ChatOpenAI(
         model=MODEL_NAME,
         base_url=OPENAI_BASE_URL,
         api_key=ROUTER_API_KEY,
         timeout=LLM_TIMEOUT_S,
-        max_retries=LLM_MAX_RETRIES,
+        # the free Gemini tier answers bursts of parallel agents with 429s; the client waits and retries them
+        max_retries=3 if GEMINI_WEB else LLM_MAX_RETRIES,
+        **extra,
     )
+
+
+# Gemini 3 models reject a tool-call history unless each tool call carries back the thought signature Google sent with it
+# (tool_calls[i].extra_content). LangChain drops that field, so it is remembered by tool-call id and put back on the way out.
+_GEMINI_SIGNATURES: "collections.OrderedDict[str, dict]" = collections.OrderedDict()
+_GEMINI_SIGNATURES_MAX = 5000
+
+
+class _GeminiSignatureTransport(httpx.BaseTransport, httpx.AsyncBaseTransport):
+    def __init__(self, inner):
+        self._inner = inner
+
+    @staticmethod
+    def _with_signatures(request: httpx.Request) -> httpx.Request:
+        try:
+            body = json.loads(request.content)
+        except ValueError:
+            return request
+        if not isinstance(body, dict):
+            return request
+        changed = False
+        for message in body.get("messages") or []:
+            for call in message.get("tool_calls") or []:
+                saved = _GEMINI_SIGNATURES.get(call.get("id"))
+                if saved and "extra_content" not in call:
+                    call["extra_content"] = saved
+                    changed = True
+        if not changed:
+            return request
+        headers = {k: v for k, v in request.headers.items() if k.lower() != "content-length"}
+        return httpx.Request(request.method, request.url, headers=headers, content=json.dumps(body).encode(),
+                             extensions=request.extensions)
+
+    @staticmethod
+    def _remember(content: bytes) -> None:
+        # Google's error bodies (429, 503, ...) are JSON lists; they carry no signatures and must pass through untouched
+        try:
+            body = json.loads(content)
+        except ValueError:
+            return
+        if not isinstance(body, dict):
+            return
+        for choice in body.get("choices") or []:
+            for call in (choice.get("message") or {}).get("tool_calls") or []:
+                if call.get("id") and call.get("extra_content"):
+                    _GEMINI_SIGNATURES[call["id"]] = call["extra_content"]
+                    if len(_GEMINI_SIGNATURES) > _GEMINI_SIGNATURES_MAX:
+                        _GEMINI_SIGNATURES.popitem(last=False)
+
+    def handle_request(self, request):
+        response = self._inner.handle_request(self._with_signatures(request))
+        content = response.read()
+        self._remember(content)
+        return self._rebuilt(response, content, request)
+
+    async def handle_async_request(self, request):
+        response = await self._inner.handle_async_request(self._with_signatures(request))
+        content = await response.aread()
+        self._remember(content)
+        return self._rebuilt(response, content, request)
+
+    @staticmethod
+    def _rebuilt(response: httpx.Response, content: bytes, request: httpx.Request) -> httpx.Response:
+        # `content` is already decompressed, so the encoding and length headers no longer apply
+        headers = {k: v for k, v in response.headers.items()
+                   if k.lower() not in ("content-encoding", "content-length", "transfer-encoding")}
+        return httpx.Response(response.status_code, headers=headers, content=content, request=request)
 def _attach_debug_log() -> None:
     """Write agent steps to agent_debug.log with timestamps. Server-only, so test runs don't pollute it."""
     fh = logging.FileHandler('agent_debug.log')
@@ -1188,8 +1316,8 @@ Tool Traces ({len(tool_traces)} actions):
                 store.set_user_memory(key=fk, value=fv, category=fcat, agent_id=agent_id)
                 logger.info(f"Distilled user memory '{fk}': '{fv}'")
 
-        # Autonomous SiteAdapter Compilation
-        if outcome == "completed" and len(tool_traces) > 0 and target_domain != "*":
+        # SiteAdapter compilation: off by default (COMEX_FASTPATH_COMPILE=1 to restore). It cost one model call per successful run on an adapter that replay can never match -- the lookup key is the CDP endpoint, not the page domain.
+        if os.getenv("COMEX_FASTPATH_COMPILE", "0").lower() not in ("", "0", "false", "no") and outcome == "completed" and len(tool_traces) > 0 and target_domain != "*":
             try:
                 from graph.adapter_compiler import compile_trajectory_to_adapter
                 compiled_adapter = await compile_trajectory_to_adapter(task, target_domain, tool_traces, llm)
@@ -1379,6 +1507,114 @@ def goto_fast(url, min_chars=300, limit=12):
             last, since = n, now
     return page_info()
 """
+
+# Harness output is echoed back into the prompt on the next turn, so keep the tail budget small.
+HARNESS_OUTPUT_MAX_CHARS = 4000
+HARNESS_OUTPUT_HEAD_CHARS = 2500
+HARNESS_OUTPUT_TAIL_CHARS = 1500
+
+_HARNESS_BIN: Optional[str] = None
+_HARNESS_BIN_PATH: Optional[str] = None
+
+
+def _harness_bin() -> str:
+    """Resolve the browser-harness command once per PATH value instead of scanning PATH on every call."""
+    global _HARNESS_BIN, _HARNESS_BIN_PATH
+    path = os.environ.get("PATH", "")
+    if _HARNESS_BIN is None or _HARNESS_BIN_PATH != path:
+        import shutil
+        _HARNESS_BIN = shutil.which("browser-harness") or os.path.expanduser("~/.local/bin/browser-harness")
+        _HARNESS_BIN_PATH = path
+    return _HARNESS_BIN
+
+
+def _harness_env(default_cdp_url: str) -> dict:
+    """Environment for one harness run: credentials stripped, telemetry/recording/update checks off."""
+    env = {k: v for k, v in os.environ.items() if not re.search(r"KEY|TOKEN|SECRET|PASSWORD", k, re.I)}
+    env["BH_UPDATE_CHECK"] = "0"
+    env["BH_TELEMETRY"] = "0"  # no usage uploads: they cost time and leak browsing behaviour
+    env["BH_RECORD"] = "0"     # no session recordings written on every call
+    env["BU_CDP_URL"] = default_cdp_url if str(default_cdp_url).startswith("http") else CDP_URL
+    return env
+
+
+def _kill_harness_daemon(slot: str) -> None:
+    """Terminate the harness daemon that belongs to this pool slot (best effort).
+
+    The CLI is spawned in its own session and the work runs in a detached daemon, so killing the
+    CLI alone leaves the daemon (and its tab attachment) behind. The daemon writes its pid to
+    bu.pid in BH_RUNTIME_DIR, i.e. the slot directory.
+    """
+    try:
+        with open(os.path.join(slot, "bu.pid"), "r", encoding="utf-8", errors="replace") as fh:
+            pid = int(fh.read().strip())
+    except (OSError, ValueError):
+        return  # no pid file, or not a pid: never guess a process to kill
+    if pid <= 0:
+        return
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError, ValueError, OSError):
+        pass  # already gone or not ours
+
+
+def _truncate_harness_output(out: str) -> str:
+    """Keep the head and the tail of a long harness run (the tail usually holds the error)."""
+    if len(out) <= HARNESS_OUTPUT_MAX_CHARS:
+        return out
+    cut = len(out) - HARNESS_OUTPUT_MAX_CHARS
+    return out[:HARNESS_OUTPUT_HEAD_CHARS] + f"\n... [{cut} characters cut] ...\n" + out[-HARNESS_OUTPUT_TAIL_CHARS:]
+
+
+def _clamp_chars(value: Any, default: int, upper: int, lower: int = 200) -> int:
+    """Coerce a model-supplied character budget into [lower, upper].
+
+    Every character a tool returns is re-sent to the model on every later turn, so a huge budget
+    costs far more than the one call it serves.
+    """
+    try:
+        return max(lower, min(int(value), upper))
+    except (TypeError, ValueError):
+        return default
+
+
+SEQUENCE_SUMMARY_OVER_CHARS = 6000  # serialised browser_sequence results above this are compressed
+SEQUENCE_STEP_DATA_CHARS = 300      # how much of each step's data the compressed form keeps
+
+
+def _sequence_result_str(res, op_name: str = "browser_sequence") -> str:
+    """Serialise a sequence result, compressing it when it is large.
+
+    perform_sequence embeds every step's full data (services/tool_service.py), and all of it is
+    re-sent on every later turn. Above the budget, keep the fields the model acts on and a short
+    prefix of each step's data.
+    """
+    rendered = _tool_result_to_str(res, op_name)
+    if len(rendered) <= SEQUENCE_SUMMARY_OVER_CHARS:
+        return rendered
+    try:
+        data = getattr(res, "data", None)
+        if not isinstance(data, dict):
+            raise TypeError("no structured data")
+        steps = []
+        for s in data.get("completed_steps") or []:
+            if not isinstance(s, dict):
+                continue
+            raw = s.get("data")
+            text = raw if isinstance(raw, str) else json.dumps(raw, ensure_ascii=False, default=str)
+            steps.append({
+                "step_index": s.get("step_index"),
+                "action": s.get("action"),
+                "success": True,
+                "duration_ms": s.get("duration_ms"),
+                "data": str(text)[:SEQUENCE_STEP_DATA_CHARS],
+            })
+        compact = {"step_count": data.get("step_count", len(steps)), "completed_steps": steps, "summarised": True}
+        out = json.dumps(compact, ensure_ascii=False, default=str)
+        return out + f"\n[sequence output summarised from {len(rendered)} characters]"
+    except Exception:
+        # Never make a large result unusable just because it could not be parsed.
+        return rendered[:SEQUENCE_SUMMARY_OVER_CHARS] + "\n... [sequence output truncated]"
 
 
 def _build_browser_tools(
@@ -1650,8 +1886,11 @@ def _build_browser_tools(
             return f"Error navigating to '{url}': {e}"
 
     @tool
-    async def browser_extract(selector: Optional[str] = None, max_chars: int = 8000) -> str:
+    async def browser_extract(selector: Optional[str] = None, max_chars: int = 2500) -> str:
         """Read-only extraction of page content. With a CSS selector, returns the text of ALL matching elements (e.g. every product card) plus the links inside them as {text, href}; without one, the whole page and its main-content links. One call on a results page usually gives every item with its link, so do not retry with different selectors to find links."""
+        # services/tool_service.py caps extraction at MAX_EXTRACT_CHARS (50_000), but everything returned here is
+        # carried in the prompt on every later turn, so the wrapper budget is deliberately much lower.
+        max_chars = _clamp_chars(max_chars, default=2500, upper=10000)
         logger.info(f"Phase 2.1D browser_extract → ComexToolService (selector={selector!r}, worker_id={worker_id}, tab_id={tab_id})")
         if _svc is not None and _svc_ctx is not None:
             res = await _svc.extract(_svc_ctx, selector, max_chars)
@@ -1798,7 +2037,7 @@ ADD "postconditions" to verify an outcome inside the same call, e.g. {"action": 
                     step_index=step_ref["value"], success=res.success)
             except Exception:
                 pass
-        return _tool_result_to_str(res, "browser_sequence") + await _page_view_after(res.success)
+        return _sequence_result_str(res, "browser_sequence") + await _page_view_after(res.success)
 
     # ── Hybrid perception and input: thin wrappers over ComexToolService (see nervous/page_io.py) ──
     def _record_call(name: str, args: dict, summary: str, ok: bool) -> None:
@@ -1872,10 +2111,12 @@ ADD "postconditions" to verify an outcome inside the same call, e.g. {"action": 
                 "with browser_pointer and coordinates in this image's pixels.")
 
     @tool
-    async def browser_evaluate(expression: str, max_chars: int = 12000) -> str:
+    async def browser_evaluate(expression: str, max_chars: int = 3000) -> str:
         """READ page state with a JavaScript expression. It cannot change the page: the browser engine refuses anything that could (writes, clicks, events, network, storage, timers). Use querySelector/querySelectorAll (getElementById is refused). Return JSON-able values, e.g. `[...document.querySelectorAll('.tile')].map(t => t.getAttribute('aria-label'))` or `[...document.querySelectorAll('.piece')].map(p => [p.className, p.getBoundingClientRect().x, p.getBoundingClientRect().y])`. Wrap several statements in `(() => { ...; return value; })()`."""
         if (err := _need_service("browser_evaluate")):
             return err
+        # Read values are re-sent on every later turn, so the default stays small and the hard ceiling is 20k.
+        max_chars = _clamp_chars(max_chars, default=3000, upper=20000)
         res = await _svc.evaluate(_svc_ctx, expression, max_chars)
         _record_call("browser_evaluate", {"expression": expression[:200]}, _tool_result_to_str(res, "evaluate"), res.success)
         if not res.success:
@@ -1998,32 +2239,36 @@ ADD "postconditions" to verify an outcome inside the same call, e.g. {"action": 
     @tool
     async def run_browser_harness(code: str, timeout_s: int = 90) -> str:
         """YOUR MAIN BROWSING TOOL. Run Python with the real browser-harness (raw Chrome DevTools Protocol, unrestricted) on YOUR tab. Use it to open pages, read them, click, type, scroll, fill forms and do any multi-step or computed work in ONE call. Every call starts already attached to your own tab; print() what you want to see (stdout is returned). Helpers are pre-imported: goto_fast(url) (opens a page and returns its page_info() as soon as the text is readable, about 1 to 3 s; ALWAYS prefer it to goto_url + wait_for_load, which waits 3 to 12 s for every image and tracker; lazily loaded lists may need a scroll afterwards), goto_url(url), wait_for_load(), page_info(), js(expr) (run page JavaScript, returns its value), cdp("Domain.method", **params) (raw CDP, e.g. cdp("Accessibility.getFullAXTree")["nodes"] to find elements, cdp("DOM.getBoxModel", backendNodeId=n) for coordinates), click_at_xy(x, y), type_text(text), press_key(key), scroll(x, y, dy), capture_screenshot() -> file path, wait_for_element(selector), wait_for_network_idle(). Plain Python (loops, conditions, json, re) works. Do not call new_tab()/switch_tab() or open other tabs: stay on your own tab. After acting, print a read-back of the page state that proves it worked."""
-        import shutil
         if (err := _need_service("run_browser_harness")):
             return err
         target = await _svc.tab_target(_svc_ctx)
         if not target.success:
             return _tool_result_to_str(target, "run_browser_harness")
         target_id = target.data["target_id"]
-        bh = shutil.which("browser-harness") or os.path.expanduser("~/.local/bin/browser-harness")
+        bh = _harness_bin()
         if not os.path.exists(bh):
             return "Error: the browser-harness command is not installed (expected ~/.local/bin/browser-harness)."
-        timeout = float(max(5, min(int(timeout_s), 300)))
-        if (deadline := getattr(_svc_ctx, "deadline_mono", None)):
-            timeout = max(1.0, min(timeout, deadline - time.monotonic()))
         # the daemon is told which tab is "current" at the start of every call, so agents never act on each other's tabs
         # (the daemon also prefixes that tab's title with a horse emoji; that is browser-harness's own marker)
         script = (f"from browser_harness import helpers as _h; _t = {target_id!r}; _h._send({{'meta': 'set_session', "
                   "'session_id': cdp('Target.attachToTarget', targetId=_t, flatten=True)['sessionId'], 'target_id': _t})\n"
                   + _HARNESS_HELPERS + f"exec(compile({code!r}, '<harness>', 'exec'), globals())\n")
-        env = {k: v for k, v in os.environ.items() if not re.search(r"KEY|TOKEN|SECRET|PASSWORD", k, re.I)}
-        env["BH_UPDATE_CHECK"] = "0"
-        env["BU_CDP_URL"] = default_cdp_url if str(default_cdp_url).startswith("http") else CDP_URL
+        env = _harness_env(default_cdp_url)
         # Comex's own harness daemons: separate socket directories (one per pool slot), so a daemon left over from other browser
         # work (attached to another browser, ignoring BU_CDP_URL) is never reused, and no extra "dedicated" tab is opened as it
         # would be for a named daemon
         out, ok = "", False
-        slot = await _HARNESS_SLOTS.get()
+        deadline = getattr(_svc_ctx, "deadline_mono", None)
+        # Acquire the slot under the caller's deadline: queueing behind other agents must not eat the run's time.
+        wait_budget = max(0.01, deadline - time.monotonic()) if deadline else 60.0
+        try:
+            slot = await asyncio.wait_for(_HARNESS_SLOTS.get(), timeout=wait_budget)
+        except asyncio.TimeoutError:
+            return f"Error: no free harness slot within {wait_budget:.0f}s; other agents are still running."
+        # Measured only after the wait, so the CLI gets the time that is actually left rather than a stale budget.
+        timeout = float(max(5, min(int(timeout_s), 300)))
+        if deadline:
+            timeout = max(1.0, min(timeout, deadline - time.monotonic()))
         env["BH_RUNTIME_DIR"] = env["BH_TMP_DIR"] = slot
         try:
             proc = await asyncio.create_subprocess_exec(bh, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
@@ -2035,14 +2280,24 @@ ADD "postconditions" to verify an outcome inside the same call, e.g. {"action": 
                     out = f"Error: the harness code failed (exit code {proc.returncode}).\n{out}"
             except asyncio.TimeoutError:
                 proc.kill()
+                # The CLI only fronts a detached daemon: without this the daemon would keep running (and hold the tab).
+                _kill_harness_daemon(slot)
+                try:
+                    await proc.wait()  # reap the CLI so it does not linger as a zombie
+                except BaseException:
+                    pass
                 out = f"Error: the harness code did not finish within {timeout:.0f}s and was stopped. Work it already did on the page stays done."
             except BaseException:
                 proc.kill()
+                _kill_harness_daemon(slot)
+                try:
+                    await proc.wait()
+                except BaseException:
+                    pass
                 raise
         finally:
             _HARNESS_SLOTS.put_nowait(slot)
-        if len(out) > 8000:
-            out = out[:5000] + f"\n... [{len(out) - 8000} characters cut] ...\n" + out[-3000:]
+        out = _truncate_harness_output(out)
         _record_call("run_browser_harness", {"code": code[:2000]}, out, ok)
         view = "" if out else await _page_view_after(ok)
         return (out or "(no output)") + (f"\n{view}" if view else "")
@@ -2166,6 +2421,64 @@ async def _prefetch_pages(svc, ctx, urls: list, emit, start_url: Optional[str] =
     return block, meta
 
 
+TOOL_RESULT_KEEP_FULL = 2          # most recent tool results kept verbatim
+TOOL_RESULT_STUB_OVER_CHARS = 800  # older results longer than this become a stub
+
+
+def _compact_tool_history(messages: list) -> int:
+    """Replace older, large ToolMessage contents with a short stub. Returns count stubbed.
+
+    Tool output is appended verbatim and every message is re-sent on every later turn, so without
+    this a 15-step run pays for its earliest (and least relevant) results over and over. The most
+    recent results stay intact because they are what the model is reasoning about.
+
+    Grouping matters: one turn with parallel tool calls appends several ToolMessages in a row, and
+    this runs *before* the next model call, so those results have not been read yet. Keep whole
+    turns, not whole messages.
+    """
+    try:
+        batches: list[list[int]] = []
+        current: list[int] = []
+        for i, m in enumerate(messages):
+            if isinstance(m, ToolMessage):
+                current.append(i)
+            elif current:
+                batches.append(current)
+                current = []
+        if current:
+            batches.append(current)
+        if len(batches) <= TOOL_RESULT_KEEP_FULL:
+            return 0
+        stubbed = 0
+        for batch in batches[:-TOOL_RESULT_KEEP_FULL]:
+            for i in batch:
+                msg = messages[i]
+                content = msg.content
+                if not isinstance(content, str):
+                    # Non-text content is a multimodal block (e.g. an attached screenshot); measure it without
+                    # crashing but never replace it, or the image the model is looking at would be lost.
+                    try:
+                        str(content)
+                    except Exception:
+                        continue
+                    continue
+                if len(content) <= TOOL_RESULT_STUB_OVER_CHARS:
+                    continue
+                # Replace, never mutate: the trace may still hold the original object.
+                replacement = ToolMessage(
+                    content=f"[earlier tool result omitted: {len(content)} chars — call the tool again if you still need it]",
+                    tool_call_id=msg.tool_call_id,
+                )
+                name = getattr(msg, "name", None)
+                if name:
+                    replacement.name = name
+                messages[i] = replacement
+                stubbed += 1
+        return stubbed
+    except Exception:
+        return 0
+
+
 async def _execute_agent_loop_impl(
     task: str,
     default_cdp_url: str,
@@ -2194,15 +2507,19 @@ async def _execute_agent_loop_impl(
     ui_tab_id: Optional[str] = None,
     conversation_outcomes: Optional[list] = None,
 ) -> AgentLoopResult:
+    # Token spend and per-turn wall clock, so cost and latency can be read off a run without a proxy log.
+    usage_totals = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
     timing = {
         "memory_prep_ms": 0.0,
         "db_query_ms": 0.0,
         "llm_roundtrips_ms": [],
+        "llm_turn_ms": [],  # kept separate from llm_roundtrips_ms, which folds in other LLM calls
         "total_llm_ms": 0.0,
         "tool_durations_ms": [],
         "total_tool_ms": 0.0,
         "time_to_first_token_ms": None,
         "total_duration_ms": 0.0,
+        "token_usage": usage_totals,
     }
     metadata = {
         "use_procedures": use_procedures,
@@ -2822,6 +3139,24 @@ Schema:
             return f"the limit of {max_tool_calls} browser actions was reached"
         return None
 
+    def _accumulate_usage(resp) -> None:
+        """Add one response's token usage to the run totals (best effort; providers differ and it must never raise)."""
+        try:
+            usage = getattr(resp, "usage_metadata", None)
+            if not isinstance(usage, dict):
+                meta = getattr(resp, "response_metadata", None)
+                usage = meta.get("token_usage") if isinstance(meta, dict) else None
+            if not isinstance(usage, dict):
+                return
+            prompt = int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
+            completion = int(usage.get("completion_tokens") or usage.get("output_tokens") or 0)
+            total = int(usage.get("total_tokens") or (prompt + completion))
+            usage_totals["prompt_tokens"] += prompt
+            usage_totals["completion_tokens"] += completion
+            usage_totals["total_tokens"] += total
+        except Exception:
+            return
+
     async def _final_turn_without_tools(reason: str):
         """One last model turn with browser actions disabled; findings so far are kept in the reply."""
         metadata["stopped_early"] = reason
@@ -2832,6 +3167,7 @@ Schema:
         budget = WORKER_WRAP_UP_MARGIN_S if deadline_mono is None else max(5.0, deadline_mono - time.monotonic())
         try:
             reply = await asyncio.wait_for(llm_with_tools.ainvoke(messages), timeout=budget)
+            _accumulate_usage(reply)
             text = reply.content if isinstance(reply.content, str) else str(reply.content or "")
         except Exception as exc:
             logger.warning(f"Final no-tool turn failed after {reason}: {exc}")
@@ -2858,6 +3194,10 @@ Schema:
                     "[Message from the coordinating agent; treat it as guidance for your current task]\n" + str(note)[:2000]
                 )))
             logger.info(f"Agent step {step}")
+            # Cap what older tool results contribute to this prompt before paying to send them again.
+            stubbed = _compact_tool_history(messages)
+            if stubbed:
+                logger.debug(f"Stubbed {stubbed} earlier tool result(s) in the prompt for step {step}")
             t_llm0 = time.perf_counter()
             wrap_reason = _wrap_up_reason()
             if wrap_reason:
@@ -2865,7 +3205,10 @@ Schema:
             else:
                 response = await llm_with_tools.ainvoke(messages)
             t_llm_dur = round((time.perf_counter() - t_llm0) * 1000.0, 2)
+            _accumulate_usage(response)
             timing["llm_roundtrips_ms"].append(t_llm_dur)
+            # True per-turn latency around this await (the field above also collects other LLM calls).
+            timing["llm_turn_ms"].append(t_llm_dur)
             timing["total_llm_ms"] = round(timing["total_llm_ms"] + t_llm_dur, 2)
             if timing["time_to_first_token_ms"] is None:
                 timing["time_to_first_token_ms"] = round((time.monotonic() - loop_start_time) * 1000.0, 2)
@@ -2927,6 +3270,9 @@ Schema:
                         "failed_tool_calls": metadata.get("failed_tool_call_count", 0),
                         "tool_ms": timing.get("total_tool_ms", 0),
                         "tools_used": sorted({t["tool"] for t in metadata.get("tool_traces", [])}),
+                        # Measured prompt/completion spend, plus per-turn latency (see timing["llm_turn_ms"])
+                        "token_usage": dict(usage_totals),
+                        "llm_turn_ms": [round(x) for x in timing["llm_turn_ms"]],
                         # opt-in (COMEX_TRACE_TOOLS=1): what each tool was asked and what it answered, for diagnosis
                         **({"trace": [{"tool": t["tool"], "args": json.dumps(t.get("args", {}), ensure_ascii=False)[:300],
                                        "ok": t.get("success", True), "result": str(t.get("result", ""))[:300],
@@ -4706,8 +5052,112 @@ async def notify_cursor(payload: dict, raw_request: Request = None):
         logger.warning(f"Error in notify_cursor: {e}")
     return {"status": "ok"}
 
+# ---------------------------------------------------------------------------
+# MCP endpoint — browser control for code agents (Claude Code, Cursor, Codex,
+# OpenCode, Antigravity). One authority (this service), many clients.
+#
+# Mounted defensively: if anything here fails, the agent service still starts.
+# Disable with COMEX_MCP_ENABLED=0. Clients are configured with
+# COMEX_MCP_CLIENTS="name[:scope,scope],name2" (default: all five, all scopes).
+# ---------------------------------------------------------------------------
+
+MCP_ENABLED = (os.getenv("COMEX_MCP_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off"))
+MCP_MOUNT_PATH = os.getenv("COMEX_MCP_MOUNT", "/mcp").strip() or "/mcp"
+MCP_DEFAULT_CLIENTS = "claude-code,cursor,codex,opencode,antigravity"
+MCP_DEFAULT_SCOPES = ("session", "tab", "snapshot", "act", "run")
+
+_mcp_runtime = None
+
+
+def _parse_mcp_clients(raw: str):
+    """Parse ``"name:scope+scope,name2"`` into ``[(name, scopes)]``.
+
+    Clients are comma-separated; a client's scopes are ``+``-separated, so the
+    two lists never collide (``cursor:snapshot+act`` is one client, not two).
+    """
+    specs = []
+    for entry in (raw or "").split(","):
+        entry = entry.strip()
+        if not entry:
+            continue
+        name, _, scopes_raw = entry.partition(":")
+        name = name.strip()
+        if not name:
+            continue
+        scopes = [s.strip() for s in scopes_raw.replace(",", "+").split("+") if s.strip()]
+        specs.append((name, scopes or list(MCP_DEFAULT_SCOPES)))
+    return specs
+
+
+def _write_token_file(path: str, token: str) -> None:
+    directory = os.path.dirname(path) or "."
+    os.makedirs(directory, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(token + "\n")
+    finally:
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+
+
+def _publish_mcp_startup() -> None:
+    """Mint per-client tokens and advertise the endpoint once the app is up."""
+    if _mcp_runtime is None:
+        return
+    try:
+        from comex_mcp.http import client_token_files
+        from comex_mcp.wiring import publish_endpoint
+
+        specs = _parse_mcp_clients(os.getenv("COMEX_MCP_CLIENTS", MCP_DEFAULT_CLIENTS))
+        names = [n for n, _ in specs]
+        paths = client_token_files(names)
+        app_token = (os.getenv("COMEX_INTERNAL_APP_TOKEN") or "").strip()
+        for name, scopes in specs:
+            token_path = paths[name]
+            existing_token = None
+            if os.path.exists(token_path):
+                try:
+                    with open(token_path, "r", encoding="utf-8") as fh:
+                        candidate = fh.read().strip()
+                        if candidate and candidate != app_token:
+                            existing_token = candidate
+                except OSError:
+                    pass
+            cred = _mcp_runtime.mint_client(name, scopes, token=existing_token)
+            _write_token_file(token_path, cred.token)
+            logger.info("MCP: minted scoped token for client '%s' (scopes=%s)", name, ",".join(sorted(scopes)))
+        port = int(os.getenv("PORT", 8000))
+        published = publish_endpoint(host="127.0.0.1", port=port, mount_path=MCP_MOUNT_PATH)
+        logger.info("MCP endpoint ready at http://127.0.0.1:%s%s (discovery: %s)", port, MCP_MOUNT_PATH, published)
+    except Exception as exc:  # never break the agent service for the MCP surface
+        logger.warning("MCP: startup publish failed: %s", exc)
+
+
+def _mount_mcp_endpoint() -> None:
+    global _mcp_runtime
+    if not MCP_ENABLED:
+        logger.info("MCP: disabled via COMEX_MCP_ENABLED")
+        return
+    try:
+        from comex_mcp.http import mount_fastapi
+        from comex_mcp.wiring import build_runtime
+
+        _mcp_runtime = build_runtime()
+        mount_fastapi(app, _mcp_runtime, mount_path=MCP_MOUNT_PATH)
+        app.on_event("startup")(_publish_mcp_startup)
+        logger.info("MCP: mounted at %s (ComexToolService authority)", MCP_MOUNT_PATH)
+    except Exception as exc:
+        logger.warning("MCP: mount failed, endpoint unavailable: %s", exc)
+
+
+_mount_mcp_endpoint()
+
 if __name__ == "__main__":
     _attach_debug_log()
+    print(f"Model: {MODEL_NAME} via {'Gemini API (--geminiweb)' if GEMINI_WEB else 'Groq (--groq)' if GROQ else 'Mistral (--mistral)' if MISTRAL else OPENAI_BASE_URL}", flush=True)
     import uvicorn
     port = int(os.getenv("PORT", 8000))
     uvicorn.run(app, host="127.0.0.1", port=port, log_level="info")

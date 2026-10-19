@@ -1,0 +1,101 @@
+[
+  {
+    "task": "google",
+    "total_ms": 20889.1,
+    "calls": [
+      {
+        "method": "tools/call",
+        "ms": 19.4,
+        "tool": "tab"
+      },
+      {
+        "method": "tools/call",
+        "ms": 2124.2,
+        "tool": "act"
+      },
+      {
+        "method": "tools/call",
+        "ms": 16.9
+      },
+      {
+        "method": "tools/call",
+        "ms": 74.2,
+        "tool": "act"
+      },
+      {
+        "method": "tools/call",
+        "ms": 203.8,
+        "tool": "act"
+      },
+      {
+        "method": "tools/call",
+        "ms": 216.5,
+        "tool": "act"
+      },
+      {
+        "method": "tools/call",
+        "ms": 15104.5,
+        "tool": "act"
+      },
+      {
+        "method": "tools/call",
+        "ms": 53.7,
+        "tool": "act"
+      },
+      {
+        "method": "tools/call",
+        "ms": 37.1,
+        "tool": "act"
+      },
+      {
+        "method": "tools/call",
+        "ms": 36.6
+      }
+    ]
+  },
+  {
+    "task": "arxiv",
+    "total_ms": 4660.9,
+    "calls": [
+      {
+        "method": "tools/call",
+        "ms": 18.4,
+        "tool": "tab"
+      },
+      {
+        "method": "tools/call",
+        "ms": 497.4,
+        "tool": "act"
+      },
+      {
+        "method": "tools/call",
+        "ms": 142.5
+      }
+    ]
+  },
+  {
+    "task": "flipkart",
+    "total_ms": 4617.3,
+    "calls": [
+      {
+        "method": "tools/call",
+        "ms": 18.8,
+        "tool": "tab"
+      },
+      {
+        "method": "tools/call",
+        "ms": 487.3,
+        "tool": "act"
+      },
+      {
+        "method": "tools/call",
+        "ms": 106.0
+      }
+    ]
+  },
+  {
+    "task": "memory",
+    "total_ms": 9.8,
+    "calls": []
+  }
+]

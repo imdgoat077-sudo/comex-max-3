@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Delta Portal — sign in</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; padding: 40px; max-width: 420px; color: #0f172a; }
+    h1 { font-size: 20px; }
+    label { display: block; margin: 14px 0 4px; font-weight: 600; font-size: 14px; }
+    input { padding: 8px 10px; width: 240px; font-size: 14px; }
+    button { margin-top: 18px; padding: 9px 16px; font-size: 14px; }
+    #message { display: none; margin-top: 20px; padding: 12px; border-radius: 6px; font-weight: 600; }
+    .ok { background: #dcfce7; color: #166534; display: block; }
+    .bad { background: #fee2e2; color: #991b1b; display: block; }
+  </style>
+</head>
+<body>
+  <h1 id="login-title">Delta Portal — sign in</h1>
+
+  <form id="login-form" onsubmit="return false;">
+    <label for="username">Username</label>
+    <input type="text" id="username" name="username" autocomplete="off">
+    <label for="password">Password</label>
+    <input type="password" id="password" name="password" autocomplete="off">
+    <button type="submit" id="login-button">Sign in</button>
+  </form>
+
+  <div id="message"></div>
+
+  <script>
+    document.getElementById('login-form').addEventListener('submit', function () {
+      var u = (document.getElementById('username').value || '').trim();
+      var p = (document.getElementById('password').value || '');
+      var msg = document.getElementById('message');
+      if (u === 'demo' && p === 'hunter2') {
+        msg.className = 'ok';
+        msg.textContent = 'Login successful. Welcome back, demo.';
+      } else {
+        msg.className = 'bad';
+        msg.textContent = 'Login failed: username or password is invalid.';
+      }
+    });
+  </script>
+</body>
+</html>

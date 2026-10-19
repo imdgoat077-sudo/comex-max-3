@@ -1,0 +1,177 @@
+{
+  "cdp": "http://127.0.0.1:9333",
+  "isolated": true,
+  "trials_per_task": 5,
+  "gate": {
+    "pre_registered": "2026-10-19",
+    "failures_max": 0,
+    "healthy_errors_max": 0,
+    "recovery_extra_calls": 1,
+    "label_mismatches": []
+  },
+  "totals": {
+    "calls": 65,
+    "recoveries": 5,
+    "failures": 0,
+    "healthy_errors": 0,
+    "recovery_extra_mean": 1.0,
+    "recovery_rate_informational": 0.07692
+  },
+  "checks": {
+    "failures_zero": true,
+    "healthy_classes_error_free": true,
+    "recovery_costs_one_call": true,
+    "labels_match_measured": true
+  },
+  "tasks": [
+    {
+      "task": "read_page_blind",
+      "regime": "read/2",
+      "trials": 5,
+      "failures": 0,
+      "recoveries": 0,
+      "calls_min": 2.0,
+      "calls_p50": 2.0,
+      "calls_p90": 2.0,
+      "calls_max": 2.0,
+      "wall_ms_min": 369.0,
+      "wall_ms_p50": 377.7,
+      "wall_ms_p90": 445.6,
+      "wall_ms_max": 445.6,
+      "arg_bytes_p50": 143.0,
+      "content_bytes_p50": 11504.0,
+      "content_bytes_max": 11504.0,
+      "verifications": [],
+      "details": [
+        "refs=30 names=['Result 1', 'Result 10']",
+        "refs=30 names=['Result 1', 'Result 10']",
+        "refs=30 names=['Result 1', 'Result 10']",
+        "refs=30 names=['Result 1', 'Result 10']",
+        "refs=30 names=['Result 1', 'Result 10']"
+      ],
+      "batch_wall_ms": 1999.5,
+      "total_call_ms": 1983.8
+    },
+    {
+      "task": "write_known_selectors",
+      "regime": "write/2",
+      "trials": 5,
+      "failures": 0,
+      "recoveries": 0,
+      "calls_min": 2.0,
+      "calls_p50": 2.0,
+      "calls_p90": 2.0,
+      "calls_max": 2.0,
+      "wall_ms_min": 641.7,
+      "wall_ms_p50": 646.3,
+      "wall_ms_p90": 649.4,
+      "wall_ms_max": 649.4,
+      "arg_bytes_p50": 599.0,
+      "content_bytes_p50": 1761.0,
+      "content_bytes_max": 1761.0,
+      "verifications": [
+        "confirmed"
+      ],
+      "details": [
+        "delta=no-baseline expect=True",
+        "delta=no-baseline expect=True",
+        "delta=no-baseline expect=True",
+        "delta=no-baseline expect=True",
+        "delta=no-baseline expect=True"
+      ],
+      "batch_wall_ms": 3291.8,
+      "total_call_ms": 3285.7
+    },
+    {
+      "task": "write_blind_refs",
+      "regime": "write/3",
+      "trials": 5,
+      "failures": 0,
+      "recoveries": 0,
+      "calls_min": 3.0,
+      "calls_p50": 3.0,
+      "calls_p90": 3.0,
+      "calls_max": 3.0,
+      "wall_ms_min": 1335.1,
+      "wall_ms_p50": 1374.5,
+      "wall_ms_p90": 1390.5,
+      "wall_ms_max": 1390.5,
+      "arg_bytes_p50": 450.0,
+      "content_bytes_p50": 2381.0,
+      "content_bytes_max": 2381.0,
+      "verifications": [
+        "confirmed"
+      ],
+      "details": [
+        "delta=ok expect=True",
+        "delta=ok expect=True",
+        "delta=ok expect=True",
+        "delta=ok expect=True",
+        "delta=ok expect=True"
+      ],
+      "batch_wall_ms": 6898.5,
+      "total_call_ms": 6891.6
+    },
+    {
+      "task": "write_role_name",
+      "regime": "write/2",
+      "trials": 5,
+      "failures": 0,
+      "recoveries": 0,
+      "calls_min": 2.0,
+      "calls_p50": 2.0,
+      "calls_p90": 2.0,
+      "calls_max": 2.0,
+      "wall_ms_min": 868.6,
+      "wall_ms_p50": 884.0,
+      "wall_ms_p90": 908.2,
+      "wall_ms_max": 908.2,
+      "arg_bytes_p50": 428.0,
+      "content_bytes_p50": 1211.0,
+      "content_bytes_max": 1211.0,
+      "verifications": [
+        "confirmed"
+      ],
+      "details": [
+        "delta=no-baseline expect=True",
+        "delta=no-baseline expect=True",
+        "delta=no-baseline expect=True",
+        "delta=no-baseline expect=True",
+        "delta=no-baseline expect=True"
+      ],
+      "batch_wall_ms": 4497.7,
+      "total_call_ms": 4490.9
+    },
+    {
+      "task": "recover_stale_ref",
+      "regime": "recover/4",
+      "trials": 5,
+      "failures": 0,
+      "recoveries": 5,
+      "calls_min": 4.0,
+      "calls_p50": 4.0,
+      "calls_p90": 4.0,
+      "calls_max": 4.0,
+      "wall_ms_min": 815.8,
+      "wall_ms_p50": 820.3,
+      "wall_ms_p90": 848.4,
+      "wall_ms_max": 848.4,
+      "arg_bytes_p50": 382.0,
+      "content_bytes_p50": 3630.0,
+      "content_bytes_max": 3630.0,
+      "verifications": [
+        "confirmed"
+      ],
+      "details": [
+        "cause=STALE_REF refs_fresh=4@details recovery=confirmed",
+        "cause=STALE_REF refs_fresh=4@details recovery=confirmed",
+        "cause=STALE_REF refs_fresh=4@details recovery=confirmed",
+        "cause=STALE_REF refs_fresh=4@details recovery=confirmed",
+        "cause=STALE_REF refs_fresh=4@details recovery=confirmed"
+      ],
+      "batch_wall_ms": 4181.9,
+      "total_call_ms": 4174.3
+    }
+  ],
+  "PASS": true
+}

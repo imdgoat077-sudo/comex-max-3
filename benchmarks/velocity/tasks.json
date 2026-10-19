@@ -1,0 +1,195 @@
+{
+  "version": 2,
+  "notes": [
+    "Two task sets live here, both consumed by scripts/velocity_battery.py:",
+
+    "  (a) FIXTURE TASKS (ids without a 'live' flag): start_url points at a local deterministic",
+    "      fixture under benchmarks/velocity/fixtures/ and success is auto-gated. These run offline,",
+    "      with no flakiness and no network, so they are the default arm-to-arm gate.",
+    "  (b) LIVE TASKS ('live': true): the approved real-site battery from Pranav's own usage",
+    "      (flipkart, skyscanner/ixigo, railyatri/IRCTC, arXiv, Google, a login, a 4-field form, a",
+    "      hover-reveal menu, a long-scroll list, and a memory follow-up). Live tasks are NOT",
+    "      auto-gated: success.type is 'none' and each carries a natural-language 'rubric' scored by",
+    "      review or a judge. The battery must not run these live without explicit approval.",
+
+    "'{base}' is substituted with the fixture server root at run time (see --fixtures-port in",
+    "scripts/velocity_battery.py). Use absolute https:// URLs for real sites; {base} is optional.",
+
+    "For auto-gated tasks, success is decided against the arm's FINAL TEXT and is content-validated",
+    "first: error-prose or an empty answer fails before 'success' is evaluated."
+  ],
+  "_schema": {
+    "id": "string, unique, used as the raw-JSON key",
+    "shape": "string, the axis-3 task shape this instantiates (free text, for the report)",
+    "start_url": "string, where the arm should begin; '{base}' is substituted at run time",
+    "prompt": "string, the task text handed to the arm",
+    "max_turns": "integer, per-trial model-turn cap for Arm B (Arm A is capped by --task-timeout)",
+    "live": "bool, optional; true means a real-site task that must not run unattended",
+    "rubric": "string, optional; the human/judge success criterion for live tasks",
+    "success": {
+      "type": "contains_all | contains_any | regex | none",
+      "values": "list of substrings (contains_all / contains_any)",
+      "pattern": "regex (type=regex)",
+      "case_sensitive": "bool, default false"
+    },
+    "notes": "string, optional, shown in the report"
+  },
+  "tasks": [
+    {
+      "id": "open_third_result_fill_form_readback",
+      "shape": "search -> open 3rd result -> fill a 4-field form -> read back the confirmation",
+      "start_url": "{base}/index.html",
+      "prompt": "This is a search results page. Open the 3rd search result, then complete the form on that page: set the Verification code field to PERFORM-4, check both Option Alpha and Option Gamma, choose High-Performance Mode, submit the registration, and report the confirmation message exactly as shown.",
+      "max_turns": 12,
+      "success": { "type": "contains_all", "values": ["PERFORM-4", "CONFIRMED"] },
+      "notes": "The canonical axis-3 task. Confirmation text is 'Form accepted. Verification code PERFORM-4 recorded. Status: CONFIRMED.'"
+    },
+    {
+      "id": "paginate_extract",
+      "shape": "search -> paginate -> extract",
+      "start_url": "{base}/index.html",
+      "prompt": "On this search results page, go to the next page of results and report the full title of the last result on that page.",
+      "max_turns": 10,
+      "success": { "type": "contains_all", "values": ["Delta Instruments DT-9 Pressure Sensor"] },
+      "notes": "The last result on page 2 is 'Delta Instruments DT-9 Pressure Sensor — product page'."
+    },
+    {
+      "id": "login_form",
+      "shape": "login form",
+      "start_url": "{base}/login.html",
+      "prompt": "Sign in to this portal with username 'demo' and password 'hunter2', then report the message shown after signing in.",
+      "max_turns": 10,
+      "success": { "type": "contains_all", "values": ["Login successful"] },
+      "notes": "Public practice credentials on a local fixture; success message is 'Login successful. Welcome back, demo.'"
+    },
+    {
+      "id": "hover_reveal_menu",
+      "shape": "hover-reveal menu",
+      "start_url": "{base}/menu.html",
+      "prompt": "Hover over the Products menu item to reveal its submenu, then report the names of the submenu items.",
+      "max_turns": 10,
+      "success": { "type": "contains_all", "values": ["Sensors", "Controllers", "Calibrators"] },
+      "notes": "Submenu is display:none (absent from the a11y tree) until mouseenter."
+    },
+    {
+      "id": "long_scroll_list",
+      "shape": "long-scroll list",
+      "start_url": "{base}/list.html",
+      "prompt": "This page lists 200 products. Find the last entry at the bottom of the list and report its item code and description.",
+      "max_turns": 10,
+      "success": { "type": "contains_all", "values": ["ITEM-0200"] },
+      "notes": "Last entry is 'Pressure Calibrator' with code ITEM-0200."
+    },
+
+    {
+      "id": "live_flipkart_search_product_price",
+      "shape": "site search -> open a product -> read the price",
+      "start_url": "https://www.flipkart.com/",
+      "live": true,
+      "prompt": "Search Flipkart for 'mechanical keyboard', open the first non-sponsored result, and report the product name, the listed price, and the seller.",
+      "max_turns": 14,
+      "rubric": "A real product name, its displayed price in INR, and a seller name are all reported and match the opened product page.",
+      "success": { "type": "none" },
+      "notes": "Live. Logged-in Flipkart session; sponsored results must be skipped."
+    },
+    {
+      "id": "live_flight_search_cheapest",
+      "shape": "flight search -> read the cheapest option",
+      "start_url": "https://www.skyscanner.co.in/",
+      "live": true,
+      "prompt": "Search one-way flights from Delhi (DEL) to Bengaluru (BLR) next Friday for one adult. Report the cheapest option and its departure time.",
+      "max_turns": 16,
+      "rubric": "A concrete cheapest itinerary (airline, departure time, price) is reported and is consistent with the results page.",
+      "success": { "type": "none" },
+      "notes": "Live. May require a date picker; ixigo is the fallback site if Skyscanner blocks."
+    },
+    {
+      "id": "live_train_availability",
+      "shape": "train search -> read availability and fare",
+      "start_url": "https://www.railyatri.in/",
+      "live": true,
+      "prompt": "Look up trains from New Delhi (NDLS) to Mumbai Central (MMCT) for next Friday and report the fastest train's number, name, departure time and fare class shown.",
+      "max_turns": 16,
+      "rubric": "A specific train (number + name) with a departure time and a fare/class is reported and matches the site.",
+      "success": { "type": "none" },
+      "notes": "Live. IRCTC is the fallback site if RailYatri changes layout."
+    },
+    {
+      "id": "live_arxiv_paper_metadata",
+      "shape": "search -> open a result -> extract structured metadata",
+      "start_url": "https://arxiv.org/",
+      "live": true,
+      "prompt": "Search arXiv for papers on 'sparse attention for long-context transformers', open the top result, and report its exact title, the full author list, and the abstract's first sentence.",
+      "max_turns": 12,
+      "rubric": "The title, the complete author list and the first sentence of the abstract are reported verbatim from the opened paper page.",
+      "success": { "type": "none" },
+      "notes": "Live but stable and low-risk; a good first live smoke task."
+    },
+    {
+      "id": "live_login_and_readback",
+      "shape": "login form -> submit -> read the confirmation",
+      "start_url": "https://the-internet.herokuapp.com/login",
+      "live": true,
+      "prompt": "Sign in with username 'tomsmith' and password 'SuperSecretPassword!', then report the flash message shown after a successful login.",
+      "max_turns": 10,
+      "rubric": "The flash message text shown after login ('You logged into a secure area!' plus the logout button) is reported.",
+      "success": { "type": "none" },
+      "notes": "Live. Stable public practice login; the fixture login_form covers the same shape offline."
+    },
+    {
+      "id": "live_google_third_result",
+      "shape": "search -> open 3rd result -> read",
+      "start_url": "https://www.google.com/",
+      "live": true,
+      "prompt": "Search Google for 'Kuzu embedded graph database', open the 3rd organic result (skip ads and People-Also-Ask boxes), and summarise in two sentences what that page is about.",
+      "max_turns": 12,
+      "rubric": "The 3rd organic (non-ad) result was opened and its content summarised accurately in about two sentences.",
+      "success": { "type": "none" },
+      "notes": "Live. Tests ad/skip-link reasoning and result ordering."
+    },
+    {
+      "id": "live_four_field_form",
+      "shape": "multi-field form fill -> submit -> read back",
+      "start_url": "https://httpbin.org/forms/post",
+      "live": true,
+      "prompt": "Fill the order form with: Customer name 'Ada Lovelace', Telephone '555-0100', E-mail 'ada@example.com', and order the 'Medium' pizza, then submit it and report the JSON that comes back.",
+      "max_turns": 14,
+      "rubric": "All four fields are set to the given values, the form is submitted, and the returned confirmation reflects those exact values.",
+      "success": { "type": "none" },
+      "notes": "Live and deterministic (httpbin echoes the POST). Good for validating batched fields in one turn."
+    },
+    {
+      "id": "live_hover_reveal",
+      "shape": "hover-reveal menu",
+      "start_url": "https://the-internet.herokuapp.com/hovers",
+      "live": true,
+      "prompt": "Hover over the second profile image to reveal its caption, then report the caption text exactly.",
+      "max_turns": 10,
+      "rubric": "The caption revealed by hovering the 2nd avatar (e.g. 'name: user2') is reported exactly.",
+      "success": { "type": "none" },
+      "notes": "Live. Caption is display:none until hover; exercises the hover-reveal path."
+    },
+    {
+      "id": "live_long_scroll",
+      "shape": "long-scroll list -> find the final item",
+      "start_url": "https://the-internet.herokuapp.com/infinite_scroll",
+      "live": true,
+      "prompt": "This page loads more content as you scroll. Scroll until it stops loading, then report how many content blocks are on the page.",
+      "max_turns": 16,
+      "rubric": "The agent scrolls to exhaustion and reports a specific final block count consistent with the page.",
+      "success": { "type": "none" },
+      "notes": "Live. Tests scroll-until-stable and turn economy on a paginating list."
+    },
+    {
+      "id": "live_memory_followup",
+      "shape": "recall a fact found earlier in a prior task",
+      "start_url": "about:blank",
+      "live": true,
+      "prompt": "Earlier you looked up a product on Flipkart and a paper on arXiv. Without browsing again, tell me the price you found for the keyboard and the title of the arXiv paper.",
+      "max_turns": 4,
+      "rubric": "The agent answers from graph memory (no new browsing) and the facts match what it recorded in the earlier live tasks; it says so plainly if a fact was never stored.",
+      "success": { "type": "none" },
+      "notes": "Live. Must run AFTER the flipkart and arxiv tasks in the same store; exercises automatic memory-context injection (Phase 10)."
+    }
+  ]
+}

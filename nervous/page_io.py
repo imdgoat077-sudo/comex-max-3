@@ -51,6 +51,10 @@ MAX_DRAG_STEPS = 60
 MAX_TABLE_ROWS = 2000
 MAX_TABLE_OUTPUT_CHARS = 60000
 
+# Ref attribute assigned by nervous.cdp_session.inspect_elements/find_by_text. Kept local so this
+# module (pure page I/O) does not have to import the session module; it must match cdp_session.REF_ATTRIBUTE.
+_REF_ATTRIBUTE = "data-comex-ref"
+
 
 # V8's side-effect-free mode refuses getElementById (but allows the equivalent querySelector). Models reach for it constantly,
 # so a literal id is rewritten; anything dynamic is left alone and refused with an explanation.
@@ -160,7 +164,7 @@ CDP_ALLOWED: frozenset = frozenset({
     "DOM.getNodeForLocation", "DOM.scrollIntoViewIfNeeded", "DOM.focus",
     "Runtime.evaluate", "Runtime.callFunctionOn", "Runtime.getProperties",
     "Page.getLayoutMetrics", "Page.captureScreenshot",
-    "Accessibility.getFullAXTree", "DOMSnapshot.captureSnapshot",
+    "Accessibility.getFullAXTree", "Accessibility.enable", "DOMSnapshot.captureSnapshot",
 })
 
 
@@ -785,9 +789,58 @@ async def describe_point(cdp: Any, x: float, y: float) -> Dict[str, Any]:
             except Exception:
                 label = ""
         return {"found": True, "tag": str(node.get("nodeName", "")).lower(), "id": amap.get("id", ""),
-                "class": amap.get("class", "")[:80], "label": label[:80], "backend_node_id": bid}
+                "class": amap.get("class", "")[:80], "label": label[:80], "backend_node_id": bid,
+                "node_id": hit.get("nodeId"), "ref": amap.get(_REF_ATTRIBUTE)}
     except Exception as e:  # a failed hit-test must not block the action itself
         return {"found": False, "error": str(e)[:120]}
+
+
+async def describe_point_cover(
+    cdp: Any,
+    x: float,
+    y: float,
+    target_backend_node_id: Any,
+    *,
+    max_depth: int = 40,
+) -> Dict[str, Any]:
+    """
+    Report-only occlusion probe: is the bound element (target_backend_node_id) the topmost thing at the
+    dispatch point, or is another element covering it?
+
+    This is the existing hit-test (`describe_point`) plus an ancestry walk. It NEVER decides whether a
+    dispatch happens — Method E forbids hit-testing as a dispatch decision and that stays true (see
+    nervous/method_e.py). The result is reported next to the action so an overlay-covered click is
+    distinguishable from a correct one. A ``covers`` of None means the probe could not answer (no node
+    at the point, or a CDP failure); callers must not read None as "not occluded".
+    """
+    info = await describe_point(cdp, x, y)
+    if not info.get("found"):
+        return {**info, "covers": None, "reason": "hit_test_unavailable"}
+    hit_bid = info.get("backend_node_id")
+    if hit_bid is None:
+        return {**info, "covers": None, "reason": "hit_test_unavailable"}
+    try:
+        target_bid = int(target_backend_node_id)
+    except (TypeError, ValueError):
+        return {**info, "covers": None, "reason": "target_identity_unavailable"}
+    if int(hit_bid) == target_bid:
+        return {**info, "covers": False, "reason": "target_receives_events"}
+
+    # The hit is a different node: walk its ancestors. A descendant of the target legitimately receives
+    # the event (a button's inner <span>), so that is not occlusion.
+    try:
+        node = (await cdp.send("DOM.describeNode", {"backendNodeId": int(hit_bid)})).get("node", {})
+        parent_id = node.get("parentId")
+        depth = 0
+        while parent_id and depth < max_depth:
+            parent = (await cdp.send("DOM.describeNode", {"nodeId": int(parent_id)})).get("node", {})
+            if parent.get("backendNodeId") == target_bid:
+                return {**info, "covers": False, "reason": "target_ancestor_of_hit"}
+            parent_id = parent.get("parentId")
+            depth += 1
+    except Exception as e:
+        return {**info, "covers": None, "reason": f"ancestry_unavailable:{str(e)[:60]}"}
+    return {**info, "covers": True, "reason": "covered_by_other_element"}
 
 
 async def pointer_action(
@@ -902,8 +955,14 @@ async def select_option(cdp: Any, selector: str, value: str) -> Dict[str, Any]:
 _FINGERPRINT_JS = ("(() => { const b = document.body; return [document.readyState, b ? b.innerText.length : 0, "
                    "document.documentElement.scrollHeight, document.querySelectorAll('*').length, location.href]; })()")
 
+#: A settle fingerprint deliberately ignores text length and element count. Canvas
+#: apps (Sheets, Docs) rewrite text and recycle nodes forever, so those signals
+#: never stabilise; structure, scroll height and URL do.
+_SETTLE_FP_JS = ("(() => [document.readyState, location.href, "
+                 "document.documentElement.scrollHeight])()")
 
-_WAIT_TYPES = ("idle", "text", "text_gone", "selector", "js", "url_contains")
+
+_WAIT_TYPES = ("idle", "text", "text_gone", "selector", "js", "url_contains", "settle")
 
 
 def normalize_wait_condition(condition: Any) -> Dict[str, Any]:
@@ -917,9 +976,15 @@ def normalize_wait_condition(condition: Any) -> Dict[str, Any]:
     if condition.get("type"):
         return condition
     c = dict(condition)
+    # `{"reason": "settle"}` is advertised above, so honour it explicitly: the
+    # generic idle fallback below would silently downgrade it to `idle` (audit F13).
+    if str(c.get("reason", "")).strip().lower() == "settle":
+        c["type"] = "settle"
+        return c
     for key, ctype, field in (("text_gone", "text_gone", "expected"), ("text", "text", "expected"),
                               ("url_contains", "url_contains", "expected"), ("url", "url_contains", "expected"),
-                              ("selector", "selector", "selector"), ("js", "js", "expression"), ("expression", "js", "expression")):
+                              ("selector", "selector", "selector"), ("js", "js", "expression"), ("expression", "js", "expression"),
+                              ("settle", "settle", "reason")):
         if c.get(key):
             c["type"] = ctype
             c.setdefault(field, c[key])
@@ -945,6 +1010,7 @@ async def wait_for(
     Wait until a typed condition holds. Returns {met, waited_ms, detail}; never raises on timeout, so a
     caller can decide what a missed condition means.
         {"type": "idle"}                                  page stopped loading and stopped changing
+        {"type": "settle"}                                structure stopped changing (canvas/app friendly)
         {"type": "text", "expected": "..."}               visible text contains the string
         {"type": "text_gone", "expected": "..."}
         {"type": "selector", "selector": "...", "state": "visible|hidden|exists"}
@@ -981,9 +1047,11 @@ async def wait_for(
             return str(condition.get("expected", "")) in str(r["value"]), f"url {r['value']}"
         if ctype == "idle":
             return False, "idle"  # handled below
+        if ctype == "settle":
+            return False, "settle"  # handled below
         raise PageIOError("validation", f"unknown wait condition '{ctype}'.")
 
-    if ctype != "idle":
+    if ctype not in ("idle", "settle"):
         last = ""
         while True:
             ok, last = await check()
@@ -991,6 +1059,29 @@ async def wait_for(
                 return {"met": True, "waited_ms": int((time.monotonic() - t0) * 1000), "detail": last}
             if time.monotonic() >= deadline:
                 return {"met": False, "waited_ms": int((time.monotonic() - t0) * 1000), "detail": f"timed out; last: {last}"}
+            await asyncio.sleep(poll)
+
+    # settle: structure stopped changing. Ignores text length and element count,
+    # which churn forever on canvas apps, so a spreadsheet or a rich editor can
+    # answer this when `idle` cannot.
+    if ctype == "settle":
+        quiet = max(0.15, float(condition.get("quiet_ms", 400)) / 1000.0)
+        prev, stable_since = None, None
+        while True:
+            try:
+                fp = (await evaluate_readonly(cdp, _SETTLE_FP_JS, timeout_ms=800))["value"]
+            except PageIOError:
+                fp = None  # mid-navigation: keep waiting
+            now = time.monotonic()
+            if isinstance(fp, list) and fp and fp == prev and fp[0] in ("complete", "interactive"):
+                stable_since = stable_since or now
+                if now - stable_since >= quiet:
+                    return {"met": True, "waited_ms": int((now - t0) * 1000), "detail": "structure settled"}
+            else:
+                stable_since = None
+            prev = fp
+            if now >= deadline:
+                return {"met": False, "waited_ms": int((now - t0) * 1000), "detail": "structure was still changing at the deadline"}
             await asyncio.sleep(poll)
 
     # idle: not navigating, no in-flight requests, DOM quiet and a stable fingerprint
@@ -1015,5 +1106,7 @@ async def wait_for(
             stable_since = None
         prev = fp
         if now >= deadline:
-            return {"met": False, "waited_ms": int((now - t0) * 1000), "detail": "page was still changing at the deadline"}
+            return {"met": False, "waited_ms": int((now - t0) * 1000),
+                    "detail": "page was still changing at the deadline",
+                    "hint": "canvas or app UIs that rewrite text continuously may need {\"type\": \"settle\"} instead"}
         await asyncio.sleep(poll)

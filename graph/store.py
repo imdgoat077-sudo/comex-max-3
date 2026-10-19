@@ -5,6 +5,9 @@ AgentGraphStore implementation for Comex Agent Graph Memory using embedded Kuzu 
 import json
 import logging
 import os
+import shutil
+import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -29,6 +32,15 @@ SKILL_DEMOTE_FAILURES = 3
 
 logger = logging.getLogger(__name__)
 
+# --- integrity management -----------------------------------------------------
+# A pre-existing, non-trivial database is "managed": it is verified by a
+# child-process probe at open, snapshotted as <db>.good whenever it is clean, and
+# automatically restored from that snapshot if it is ever found unsound. Fresh or
+# tiny databases (test fixtures) skip all of this.
+GOOD_SUFFIX = ".good"
+SUSPECT_SUFFIX = ".suspect"
+_MANAGED_MIN_BYTES = 1 << 20
+
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
@@ -46,29 +58,210 @@ class AgentGraphStore:
         db_dir = os.path.dirname(os.path.abspath(db_path))
         os.makedirs(db_dir, exist_ok=True)
         self.db_path = db_path
-        # a leftover write-ahead log means the last run did not shut down cleanly (see _rebuild_fts_indexes)
-        wal = f"{db_path}.wal"
-        unclean = os.path.exists(wal) and os.path.getsize(wal) > 0
-        # Configure bounded buffer pool, mmap virtual memory space, and thread count
-        # Default 8TB max_db_size triggers macOS ARM64 GPU carveout KERN_PROTECTION_FAILURE (SIGBUS 10).
-        # Kuzu 0.11 replays a leftover write-ahead log after an unclean exit (a killed backend) in a way that breaks rows
-        # covered by full-text indexes: the next update or delete of such a row crashes the process (SIGBUS), on every
-        # later start too. Defence: close cleanly on shutdown (close()), and after an unclean exit rebuild the full-text
-        # indexes when opening (_rebuild_fts_indexes). Checkpointing after every write (checkpoint_threshold=0) would
-        # avoid the replay but makes Kuzu segfault on other write patterns, so Kuzu's default threshold is kept.
-        self.db = kuzu.Database(
-            db_path,
+        self._lock = threading.Lock()
+        self._managed = self._should_manage()
+        if self._managed:
+            self._open_managed()
+        else:
+            self._open_plain()
+
+    # --- opening, verification, and automatic recovery ------------------------
+
+    def _should_manage(self) -> bool:
+        """True for a pre-existing, non-trivial database worth verifying."""
+        if os.getenv("COMEX_GRAPH_PREFLIGHT", "1").lower() in ("0", "false", "no"):
+            return False
+        try:
+            return os.path.exists(self.db_path) and os.path.getsize(self.db_path) >= _MANAGED_MIN_BYTES
+        except OSError:
+            return False
+
+    def _kuzu_open(self, path: str):
+        # Bounded buffer pool and mmap space; the 8 TB default max_db_size triggers
+        # macOS ARM64 GPU carveout KERN_PROTECTION_FAILURE (SIGBUS 10).
+        db = kuzu.Database(
+            path,
             buffer_pool_size=256 * 1024 * 1024,
             max_db_size=4 * 1024 * 1024 * 1024,
             max_num_threads=1,
             checkpoint_threshold=int(os.getenv("COMEX_GRAPH_CHECKPOINT_THRESHOLD", "-1")),
         )
-        self.conn = kuzu.Connection(self.db, num_threads=1)
-        self._lock = threading.Lock()
+        return db, kuzu.Connection(db, num_threads=1)
+
+    def _open_plain(self) -> None:
+        """Plain open: fresh databases, tiny fixtures, or preflight disabled.
+
+        Kuzu 0.11 replays a leftover write-ahead log after an unclean exit in a way
+        that leaves full-text-indexed rows unsafe; the next update or delete crashes
+        the process. Defence here: rebuild the full-text indexes when a leftover WAL
+        is present. (See _open_managed for the stronger, out-of-process check.)
+        """
+        wal = f"{self.db_path}.wal"
+        unclean = os.path.exists(wal) and os.path.getsize(wal) > 0
+        self.db, self.conn = self._kuzu_open(self.db_path)
         with self._lock:
             run_migrations(self.conn)
             if unclean:
                 self._rebuild_fts_indexes("the last run did not shut down cleanly")
+
+    def _open_managed(self) -> None:
+        """Verify in a child process, and self-heal instead of crashing later.
+
+        Kuzu index damage is an uncatchable SIGSEGV, so the probe cannot run here;
+        see graph/probe.py. If the database is unsound the bad file is quarantined
+        (never deleted) and the last known-good snapshot is restored. If there is no
+        usable snapshot the service starts from an empty database rather than dying
+        on its first write.
+        """
+        good = self.db_path + GOOD_SUFFIX
+        suspect = self.db_path + SUSPECT_SUFFIX
+        wal = f"{self.db_path}.wal"
+        self._warn_if_disk_low()
+        unclean = (os.path.exists(wal) and os.path.getsize(wal) > 0) or os.path.exists(suspect)
+
+        status = self._preflight(self.db_path, repair=unclean)
+        if status == "busy":
+            raise RuntimeError(
+                f"graph database {self.db_path} is already open in another process; refusing to open a "
+                "second writer (contention, not corruption -- nothing was quarantined)"
+            )
+        if status == "ok":
+            logger.info("Graph memory: integrity check passed")
+            self._finish_open(good)
+            return
+
+        logger.error("Graph memory: integrity check FAILED; quarantining the database")
+        self._quarantine()
+        if os.path.exists(good):
+            logger.error("Graph memory: restoring last known-good snapshot")
+            if self._restore(good):
+                self._finish_open(good)
+                return
+            logger.error("Graph memory: snapshot is also unsound; discarding it")
+            self._quarantine()
+            try:
+                os.remove(good)
+            except OSError:
+                pass
+        logger.error("Graph memory: starting from a fresh empty database")
+        self._finish_open(good)
+
+    def _finish_open(self, good: str) -> None:
+        self.db, self.conn = self._kuzu_open(self.db_path)
+        with self._lock:
+            run_migrations(self.conn)
+        self._clear_suspect()
+        self._snapshot_good(good, force=not os.path.exists(good))
+
+    def _preflight(self, path: str, repair: bool = False) -> str:
+        """Out-of-process probe result: ``"ok"``, ``"unsound"`` or ``"busy"``.
+
+        ``"busy"`` means another process holds the Kuzu file lock. That is
+        contention, not damage, and must never trigger a quarantine or a repair.
+        """
+        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        cmd = [sys.executable, "-m", "graph.probe", path]
+        if repair:
+            cmd.append("--repair")
+        env = dict(os.environ)
+        env["PYTHONPATH"] = repo + os.pathsep + env.get("PYTHONPATH", "")
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                cwd=repo,
+                env=env,
+                timeout=float(os.getenv("COMEX_GRAPH_PROBE_TIMEOUT_S", "180")),
+            )
+        except Exception as exc:  # noqa: BLE001 - a probe that cannot run means "unsound"
+            logger.error("Graph memory: integrity probe could not run: %s", exc)
+            return "unsound"
+        if proc.returncode == 0:
+            return "ok"
+        if proc.returncode == 3:
+            logger.error("Graph memory: %s", (proc.stderr or proc.stdout or "").strip()[:200])
+            return "busy"
+        logger.error(
+            "Graph memory: integrity probe failed (rc=%s) %s",
+            proc.returncode,
+            (proc.stderr or proc.stdout or "").strip()[:300],
+        )
+        return "unsound"
+
+    def _restore(self, good: str) -> bool:
+        try:
+            shutil.copy2(good, self.db_path)
+            for suffix in (".wal", SUSPECT_SUFFIX):
+                p = self.db_path + suffix
+                if os.path.exists(p):
+                    os.remove(p)
+        except OSError as exc:
+            logger.error("Graph memory: restore failed: %s", exc)
+            return False
+        return self._preflight(self.db_path) == "ok"
+
+    def _quarantine(self) -> None:
+        """Move an unsound database aside (never delete it) and clear its debris."""
+        bad = f"{self.db_path}.unsound-{time.strftime('%Y%m%d-%H%M%S')}"
+        try:
+            if os.path.exists(self.db_path):
+                os.replace(self.db_path, bad)
+                logger.error("Graph memory: quarantined unsound database -> %s", bad)
+            for suffix in (".wal", SUSPECT_SUFFIX):
+                p = self.db_path + suffix
+                if os.path.exists(p):
+                    os.remove(p)
+        except OSError as exc:
+            logger.error("Graph memory: quarantine failed: %s", exc)
+
+    def _clear_suspect(self) -> None:
+        p = self.db_path + SUSPECT_SUFFIX
+        try:
+            if os.path.exists(p):
+                os.remove(p)
+        except OSError:
+            pass
+
+    def _snapshot_good(self, good: str, force: bool = False) -> None:
+        """Keep a *verified* clean copy for automatic restore.
+
+        The copy is probed before it becomes the snapshot, so a torn or damaged
+        copy is discarded rather than replacing a good one.
+        """
+        if not self._managed or os.getenv("COMEX_GRAPH_GOOD_SNAPSHOT", "1").lower() in ("0", "false", "no"):
+            return
+        try:
+            if not force and os.path.exists(good):
+                if (time.time() - os.path.getmtime(good)) < float(os.getenv("COMEX_GRAPH_GOOD_MAX_AGE_S", "1800")):
+                    return
+            tmp = good + ".tmp"
+            with self._lock:
+                self.conn.execute("CHECKPOINT")
+                shutil.copy2(self.db_path, tmp)
+            if self._preflight(tmp) == "ok":
+                os.replace(tmp, good)
+                logger.info("Graph memory: wrote known-good snapshot %s", good)
+            else:
+                logger.warning("Graph memory: snapshot copy failed its probe; discarded")
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+        except Exception as exc:  # noqa: BLE001 - snapshotting must never break startup or shutdown
+            logger.warning("Graph memory: could not write good snapshot: %s", exc)
+
+    def _warn_if_disk_low(self) -> None:
+        try:
+            st = os.statvfs(os.path.dirname(os.path.abspath(self.db_path)))
+            free = st.f_bavail * st.f_frsize
+        except OSError:
+            return
+        limit = int(os.getenv("COMEX_GRAPH_MIN_FREE_BYTES", str(2 * 1024 ** 3)))
+        if free < limit:
+            logger.error(
+                "Graph memory: only %.1f GiB free on the graph volume; Kuzu is mmap-backed and writing "
+                "on a nearly-full disk risks index corruption",
+                free / 1024 ** 3,
+            )
 
     def _rebuild_fts_indexes(self, reason: str = "repair requested") -> None:
         """
@@ -89,7 +282,17 @@ class AgentGraphStore:
         logger.warning("Graph memory: %s; rebuilt %d full-text indexes in %.1f s", reason, dropped, time.perf_counter() - t0)
 
     def close(self) -> None:
-        """Close cleanly (Kuzu checkpoints on close). Safe to call twice."""
+        """Close cleanly, and refresh the known-good snapshot on the way out.
+
+        Kuzu checkpoints on close, and a clean close is what stops the next start
+        from having to replay a write-ahead log. Snapshotting here means the last
+        clean state is always the recovery point. Safe to call twice.
+        """
+        try:
+            if self._managed and getattr(self, "conn", None) is not None:
+                self._snapshot_good(self.db_path + GOOD_SUFFIX, force=True)
+        except Exception:
+            pass
         with self._lock:
             for obj in (getattr(self, "conn", None), getattr(self, "db", None)):
                 try:

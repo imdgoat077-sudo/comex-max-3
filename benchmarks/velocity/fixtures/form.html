@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Gamma Registration — enrolment form</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; padding: 32px; max-width: 620px; color: #0f172a; }
+    h1 { font-size: 20px; }
+    label { display: block; margin: 14px 0 4px; font-weight: 600; font-size: 14px; }
+    input[type=text] { padding: 8px 10px; width: 260px; font-size: 14px; }
+    .row { margin: 10px 0; }
+    button { margin-top: 18px; padding: 9px 16px; font-size: 14px; }
+    #confirmation { display: none; margin-top: 20px; padding: 14px; background: #dcfce7; color: #166534; border-radius: 6px; font-weight: 600; }
+    #error { display: none; margin-top: 20px; padding: 14px; background: #fee2e2; color: #991b1b; border-radius: 6px; }
+  </style>
+</head>
+<body>
+  <h1 id="form-title">Gamma Registration — enrolment form</h1>
+
+  <form id="enrol-form" onsubmit="return false;">
+    <label for="code">Verification code</label>
+    <input type="text" id="code" name="code" placeholder="Type verification code...">
+
+    <div class="row">
+      <label style="display:inline-block;font-weight:400;margin:0;">
+        <input type="checkbox" id="opt-alpha" name="options"> Option Alpha
+      </label>
+    </div>
+    <div class="row">
+      <label style="display:inline-block;font-weight:400;margin:0;">
+        <input type="checkbox" id="opt-gamma" name="options"> Option Gamma
+      </label>
+    </div>
+
+    <label>Plan</label>
+    <div class="row">
+      <label style="display:inline-block;font-weight:400;margin:0;">
+        <input type="radio" name="plan" id="plan-standard" value="standard"> Standard Mode
+      </label>
+      <label style="display:inline-block;font-weight:400;margin:0 0 0 16px;">
+        <input type="radio" name="plan" id="plan-high" value="high"> High-Performance Mode
+      </label>
+    </div>
+
+    <button type="submit" id="submit-button">Submit registration</button>
+  </form>
+
+  <div id="confirmation"></div>
+  <div id="error"></div>
+
+  <script>
+    document.getElementById('enrol-form').addEventListener('submit', function () {
+      var code = (document.getElementById('code').value || '').trim();
+      var alpha = document.getElementById('opt-alpha').checked;
+      var gamma = document.getElementById('opt-gamma').checked;
+      var high = document.getElementById('plan-high').checked;
+      var conf = document.getElementById('confirmation');
+      var err = document.getElementById('error');
+      conf.style.display = 'none';
+      err.style.display = 'none';
+      if (code === 'PERFORM-4' && alpha && gamma && high) {
+        conf.textContent = 'Form accepted. Verification code PERFORM-4 recorded. Status: CONFIRMED.';
+        conf.style.display = 'block';
+      } else {
+        err.textContent = 'Form rejected: code/options/plan incomplete. Nothing recorded.';
+        err.style.display = 'block';
+      }
+    });
+  </script>
+</body>
+</html>

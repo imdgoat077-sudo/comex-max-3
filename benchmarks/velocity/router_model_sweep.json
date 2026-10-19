@@ -1,0 +1,407 @@
+{
+  "generated_at": "2026-10-18T15:17:21",
+  "max_output_tokens": 256,
+  "trials": 3,
+  "results": [
+    {
+      "provider": "router/ag/gemini-3.8-flash",
+      "model": "ag/gemini-3.8-flash",
+      "size": "small",
+      "prompt_tokens_approx": 200,
+      "trials_detail": [
+        {
+          "ttft_ms": 7146.4,
+          "total_ms": 7287.8,
+          "decode_ms": 141.5,
+          "chunks": 4,
+          "prompt_tokens_reported": 2581,
+          "output_tokens_reported": 548,
+          "decode_tokens_per_s": 28.3
+        },
+        {
+          "ttft_ms": 5896.3,
+          "total_ms": 6070.0,
+          "decode_ms": 173.7,
+          "chunks": 4,
+          "prompt_tokens_reported": 2581,
+          "output_tokens_reported": 554,
+          "decode_tokens_per_s": 23.0
+        },
+        {
+          "ttft_ms": 7919.2,
+          "total_ms": 8325.5,
+          "decode_ms": 406.3,
+          "chunks": 3,
+          "prompt_tokens_reported": 2581,
+          "output_tokens_reported": 792,
+          "decode_tokens_per_s": 7.4
+        }
+      ],
+      "trials": 3,
+      "errors": [],
+      "content_trials": 3,
+      "empty_trials": 0,
+      "total_ms": 7287.8,
+      "total_ms_min": 6070.0,
+      "total_ms_max": 8325.5,
+      "ttft_ms": 7146.4,
+      "decode_ms": 173.7,
+      "decode_tokens_per_s": 23.0,
+      "content_total_ms": 7287.8,
+      "output_tokens_median": 554
+    },
+    {
+      "provider": "router/ag/gemini-3.8-flash-low",
+      "model": "ag/gemini-3.8-flash-low",
+      "size": "small",
+      "prompt_tokens_approx": 200,
+      "trials_detail": [
+        {
+          "ttft_ms": 3379.2,
+          "total_ms": 3992.4,
+          "decode_ms": 613.2,
+          "chunks": 3,
+          "prompt_tokens_reported": 2581,
+          "output_tokens_reported": 69,
+          "decode_tokens_per_s": 4.9
+        },
+        {
+          "ttft_ms": 3174.3,
+          "total_ms": 3417.5,
+          "decode_ms": 243.2,
+          "chunks": 4,
+          "prompt_tokens_reported": 2581,
+          "output_tokens_reported": 69,
+          "decode_tokens_per_s": 16.4
+        },
+        {
+          "ttft_ms": 3408.7,
+          "total_ms": 3747.3,
+          "decode_ms": 338.6,
+          "chunks": 3,
+          "prompt_tokens_reported": 2581,
+          "output_tokens_reported": 70,
+          "decode_tokens_per_s": 8.9
+        }
+      ],
+      "trials": 3,
+      "errors": [],
+      "content_trials": 3,
+      "empty_trials": 0,
+      "total_ms": 3747.3,
+      "total_ms_min": 3417.5,
+      "total_ms_max": 3992.4,
+      "ttft_ms": 3379.2,
+      "decode_ms": 338.6,
+      "decode_tokens_per_s": 8.9,
+      "content_total_ms": 3747.3,
+      "output_tokens_median": 69
+    },
+    {
+      "provider": "router/ag/gemini-3.5-flash-extra-low",
+      "model": "ag/gemini-3.5-flash-extra-low",
+      "size": "small",
+      "prompt_tokens_approx": 200,
+      "trials_detail": [
+        {
+          "ttft_ms": 1421.8,
+          "total_ms": 1437.8,
+          "decode_ms": 16.0,
+          "chunks": 1,
+          "prompt_tokens_reported": null,
+          "output_tokens_reported": null,
+          "decode_tokens_per_s": 62.5
+        },
+        {
+          "ttft_ms": 1425.4,
+          "total_ms": 1433.3,
+          "decode_ms": 7.8,
+          "chunks": 1,
+          "prompt_tokens_reported": null,
+          "output_tokens_reported": null,
+          "decode_tokens_per_s": 127.4
+        },
+        {
+          "ttft_ms": 1430.3,
+          "total_ms": 1474.0,
+          "decode_ms": 43.7,
+          "chunks": 1,
+          "prompt_tokens_reported": null,
+          "output_tokens_reported": null,
+          "decode_tokens_per_s": 22.9
+        }
+      ],
+      "trials": 3,
+      "errors": [],
+      "content_trials": 3,
+      "empty_trials": 0,
+      "total_ms": 1437.8,
+      "total_ms_min": 1433.3,
+      "total_ms_max": 1474.0,
+      "ttft_ms": 1425.4,
+      "decode_ms": 16.0,
+      "decode_tokens_per_s": 62.5,
+      "content_total_ms": 1437.8
+    },
+    {
+      "provider": "router/ag/gemini-3.5-flash-low",
+      "model": "ag/gemini-3.5-flash-low",
+      "size": "small",
+      "prompt_tokens_approx": 200,
+      "trials_detail": [
+        {
+          "ttft_ms": 1596.9,
+          "total_ms": 1597.2,
+          "decode_ms": 0.3,
+          "chunks": 1,
+          "prompt_tokens_reported": null,
+          "output_tokens_reported": null,
+          "decode_tokens_per_s": 3897.4
+        },
+        {
+          "ttft_ms": 1428.7,
+          "total_ms": 1493.1,
+          "decode_ms": 64.4,
+          "chunks": 1,
+          "prompt_tokens_reported": null,
+          "output_tokens_reported": null,
+          "decode_tokens_per_s": 15.5
+        },
+        {
+          "ttft_ms": 1577.0,
+          "total_ms": 1577.3,
+          "decode_ms": 0.3,
+          "chunks": 1,
+          "prompt_tokens_reported": null,
+          "output_tokens_reported": null,
+          "decode_tokens_per_s": 3284.5
+        }
+      ],
+      "trials": 3,
+      "errors": [],
+      "content_trials": 3,
+      "empty_trials": 0,
+      "total_ms": 1577.3,
+      "total_ms_min": 1493.1,
+      "total_ms_max": 1597.2,
+      "ttft_ms": 1577.0,
+      "decode_ms": 0.3,
+      "decode_tokens_per_s": 3284.5,
+      "content_total_ms": 1577.3
+    },
+    {
+      "provider": "router/ag/gemini-3.6-flash-low",
+      "model": "ag/gemini-3.6-flash-low",
+      "size": "small",
+      "prompt_tokens_approx": 200,
+      "trials_detail": [
+        {
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.6-flash-low] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status\\\": \\\"NOT_FOUND\\\"\\n  }\\n}\\n (reset after 1m 59s)\"}}"
+        },
+        {
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.6-flash-low] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 59s)\"}}"
+        },
+        {
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.6-flash-low] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 59s)\"}}"
+        }
+      ],
+      "trials": 3,
+      "errors": [
+        "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.6-flash-low] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status\\\": \\\"NOT_FOUND\\\"\\n  }\\n}\\n (reset after 1m 59s)\"}}",
+        "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.6-flash-low] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 59s)\"}}",
+        "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.6-flash-low] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 59s)\"}}"
+      ],
+      "content_trials": 0,
+      "empty_trials": 0
+    },
+    {
+      "provider": "router/ag/gemini-3-flash",
+      "model": "ag/gemini-3-flash",
+      "size": "small",
+      "prompt_tokens_approx": 200,
+      "trials_detail": [
+        {
+          "ttft_ms": 2166.2,
+          "total_ms": 2389.3,
+          "decode_ms": 223.1,
+          "chunks": 4,
+          "prompt_tokens_reported": 2581,
+          "output_tokens_reported": 49,
+          "decode_tokens_per_s": 17.9
+        },
+        {
+          "ttft_ms": 2236.3,
+          "total_ms": 2516.4,
+          "decode_ms": 280.1,
+          "chunks": 4,
+          "prompt_tokens_reported": 2581,
+          "output_tokens_reported": 65,
+          "decode_tokens_per_s": 14.3
+        },
+        {
+          "ttft_ms": 2300.1,
+          "total_ms": 2379.5,
+          "decode_ms": 79.4,
+          "chunks": 4,
+          "prompt_tokens_reported": 2581,
+          "output_tokens_reported": 54,
+          "decode_tokens_per_s": 50.4
+        }
+      ],
+      "trials": 3,
+      "errors": [],
+      "content_trials": 3,
+      "empty_trials": 0,
+      "total_ms": 2389.3,
+      "total_ms_min": 2379.5,
+      "total_ms_max": 2516.4,
+      "ttft_ms": 2236.3,
+      "decode_ms": 223.1,
+      "decode_tokens_per_s": 17.9,
+      "content_total_ms": 2389.3,
+      "output_tokens_median": 54
+    },
+    {
+      "provider": "router/gc/gemini-2.5-flash-lite",
+      "model": "gc/gemini-2.5-flash-lite",
+      "size": "small",
+      "prompt_tokens_approx": 200,
+      "trials_detail": [
+        {
+          "error": "HTTP 503: {\"error\":{\"message\":\"[gemini-cli/gemini-2.5-flash-lite] [401]: HTTP 401 (reset after 2m)\"}}"
+        },
+        {
+          "error": "HTTP 503: {\"error\":{\"message\":\"[gemini-cli/gemini-2.5-flash-lite] [401]: HTTP 401 (reset after 2m)\"}}"
+        },
+        {
+          "error": "HTTP 503: {\"error\":{\"message\":\"[gemini-cli/gemini-2.5-flash-lite] [401]: HTTP 401 (reset after 2m)\"}}"
+        }
+      ],
+      "trials": 3,
+      "errors": [
+        "HTTP 503: {\"error\":{\"message\":\"[gemini-cli/gemini-2.5-flash-lite] [401]: HTTP 401 (reset after 2m)\"}}",
+        "HTTP 503: {\"error\":{\"message\":\"[gemini-cli/gemini-2.5-flash-lite] [401]: HTTP 401 (reset after 2m)\"}}",
+        "HTTP 503: {\"error\":{\"message\":\"[gemini-cli/gemini-2.5-flash-lite] [401]: HTTP 401 (reset after 2m)\"}}"
+      ],
+      "content_trials": 0,
+      "empty_trials": 0
+    },
+    {
+      "provider": "router/gc/gemini-3.1-flash-lite-preview",
+      "model": "gc/gemini-3.1-flash-lite-preview",
+      "size": "small",
+      "prompt_tokens_approx": 200,
+      "trials_detail": [
+        {
+          "error": "HTTP 503: {\"error\":{\"message\":\"[gemini-cli/gemini-3.1-flash-lite-preview] [401]: HTTP 401 (reset after 1m 57s)\"}}"
+        },
+        {
+          "error": "HTTP 503: {\"error\":{\"message\":\"[gemini-cli/gemini-3.1-flash-lite-preview] [401]: HTTP 401 (reset after 1m 57s)\"}}"
+        },
+        {
+          "error": "HTTP 503: {\"error\":{\"message\":\"[gemini-cli/gemini-3.1-flash-lite-preview] [401]: HTTP 401 (reset after 1m 57s)\"}}"
+        }
+      ],
+      "trials": 3,
+      "errors": [
+        "HTTP 503: {\"error\":{\"message\":\"[gemini-cli/gemini-3.1-flash-lite-preview] [401]: HTTP 401 (reset after 1m 57s)\"}}",
+        "HTTP 503: {\"error\":{\"message\":\"[gemini-cli/gemini-3.1-flash-lite-preview] [401]: HTTP 401 (reset after 1m 57s)\"}}",
+        "HTTP 503: {\"error\":{\"message\":\"[gemini-cli/gemini-3.1-flash-lite-preview] [401]: HTTP 401 (reset after 1m 57s)\"}}"
+      ],
+      "content_trials": 0,
+      "empty_trials": 0
+    },
+    {
+      "provider": "router/cx/gpt-5.4-mini",
+      "model": "cx/gpt-5.4-mini",
+      "size": "small",
+      "prompt_tokens_approx": 200,
+      "trials_detail": [
+        {
+          "error": "HTTP 503: {\"error\":{\"message\":\"[codex/gpt-5.4-mini] [400]: {\\\"detail\\\":\\\"The 'gpt-5.4-mini' model is not supported when using Codex with a ChatGPT account.\\\"} (reset after 27s)\"}}"
+        },
+        {
+          "error": "HTTP 503: {\"error\":{\"message\":\"[codex/gpt-5.4-mini] [400]: {\\\"detail\\\":\\\"The 'gpt-5.4-mini' model is not supported when using Codex with a ChatGPT account. (reset after 27s)\"}}"
+        },
+        {
+          "error": "HTTP 503: {\"error\":{\"message\":\"[codex/gpt-5.4-mini] [400]: {\\\"detail\\\":\\\"The 'gpt-5.4-mini' model is not supported when using Codex with a ChatGPT account. (reset after 27s)\"}}"
+        }
+      ],
+      "trials": 3,
+      "errors": [
+        "HTTP 503: {\"error\":{\"message\":\"[codex/gpt-5.4-mini] [400]: {\\\"detail\\\":\\\"The 'gpt-5.4-mini' model is not supported when using Codex with a ChatGPT account.\\\"} (reset after 27s)\"}}",
+        "HTTP 503: {\"error\":{\"message\":\"[codex/gpt-5.4-mini] [400]: {\\\"detail\\\":\\\"The 'gpt-5.4-mini' model is not supported when using Codex with a ChatGPT account. (reset after 27s)\"}}",
+        "HTTP 503: {\"error\":{\"message\":\"[codex/gpt-5.4-mini] [400]: {\\\"detail\\\":\\\"The 'gpt-5.4-mini' model is not supported when using Codex with a ChatGPT account. (reset after 27s)\"}}"
+      ],
+      "content_trials": 0,
+      "empty_trials": 0
+    },
+    {
+      "provider": "router/kimchi/glm-5.3-flash",
+      "model": "kimchi/glm-5.3-flash",
+      "size": "small",
+      "prompt_tokens_approx": 200,
+      "trials_detail": [
+        {
+          "ttft_ms": null,
+          "total_ms": 2037.1,
+          "decode_ms": null,
+          "chunks": 0,
+          "prompt_tokens_reported": null,
+          "output_tokens_reported": null,
+          "decode_tokens_per_s": null
+        },
+        {
+          "ttft_ms": null,
+          "total_ms": 406.9,
+          "decode_ms": null,
+          "chunks": 0,
+          "prompt_tokens_reported": null,
+          "output_tokens_reported": null,
+          "decode_tokens_per_s": null
+        },
+        {
+          "ttft_ms": null,
+          "total_ms": 512.8,
+          "decode_ms": null,
+          "chunks": 0,
+          "prompt_tokens_reported": null,
+          "output_tokens_reported": null,
+          "decode_tokens_per_s": null
+        }
+      ],
+      "trials": 3,
+      "errors": [],
+      "content_trials": 0,
+      "empty_trials": 3,
+      "total_ms": 512.8,
+      "total_ms_min": 406.9,
+      "total_ms_max": 2037.1
+    },
+    {
+      "provider": "router/kc/inclusionai/ling-3.0-flash:free",
+      "model": "kc/inclusionai/ling-3.0-flash:free",
+      "size": "small",
+      "prompt_tokens_approx": 200,
+      "trials_detail": [
+        {
+          "error": "HTTP 503: {\"error\":{\"message\":\"[kilocode/inclusionai/ling-3.0-flash:free] [404]: {\\\"error\\\":\\\"The requested model 'inclusionai/ling-3.0-flash:free' does not exist. Please use an exact model id as listed on /api/gateway/models. If this is a newly released model, please try again in a few minutes.\\\",\\"
+        },
+        {
+          "error": "HTTP 503: {\"error\":{\"message\":\"[kilocode/inclusionai/ling-3.0-flash:free] [404]: {\\\"error\\\":\\\"The requested model 'inclusionai/ling-3.0-flash:free' does not exist. Please use an (reset after 2m)\"}}"
+        },
+        {
+          "error": "HTTP 503: {\"error\":{\"message\":\"[kilocode/inclusionai/ling-3.0-flash:free] [404]: {\\\"error\\\":\\\"The requested model 'inclusionai/ling-3.0-flash:free' does not exist. Please use an (reset after 2m)\"}}"
+        }
+      ],
+      "trials": 3,
+      "errors": [
+        "HTTP 503: {\"error\":{\"message\":\"[kilocode/inclusionai/ling-3.0-flash:free] [404]: {\\\"error\\\":\\\"The requested model 'inclusionai/ling-3.0-flash:free' does not exist. Please use an exact model id as listed on /api/gateway/models. If this is a newly released model, please try again in a few minutes.\\\",\\",
+        "HTTP 503: {\"error\":{\"message\":\"[kilocode/inclusionai/ling-3.0-flash:free] [404]: {\\\"error\\\":\\\"The requested model 'inclusionai/ling-3.0-flash:free' does not exist. Please use an (reset after 2m)\"}}",
+        "HTTP 503: {\"error\":{\"message\":\"[kilocode/inclusionai/ling-3.0-flash:free] [404]: {\\\"error\\\":\\\"The requested model 'inclusionai/ling-3.0-flash:free' does not exist. Please use an (reset after 2m)\"}}"
+      ],
+      "content_trials": 0,
+      "empty_trials": 0
+    }
+  ]
+}

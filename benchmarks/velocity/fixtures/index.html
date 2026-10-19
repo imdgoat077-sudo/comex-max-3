@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Fixture Search Results — Page 1</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; padding: 32px; max-width: 760px; color: #0f172a; }
+    h1 { font-size: 20px; }
+    form { margin: 16px 0 24px; }
+    input[type=text] { padding: 8px 10px; width: 320px; font-size: 14px; }
+    button { padding: 8px 14px; font-size: 14px; }
+    ol.results { padding-left: 24px; }
+    ol.results li { margin: 14px 0; }
+    ol.results a { font-size: 16px; color: #1d4ed8; text-decoration: none; }
+    ol.results a:hover { text-decoration: underline; }
+    .snippet { color: #475569; font-size: 14px; margin-top: 2px; }
+    .pager { margin-top: 28px; }
+  </style>
+</head>
+<body>
+  <h1 id="page-title">Fixture Search — results for "probook ultra 14"</h1>
+  <form id="search-form" onsubmit="return false;">
+    <input type="text" id="q" name="q" value="probook ultra 14">
+    <button id="search-button" type="submit">Search</button>
+  </form>
+
+  <ol class="results" id="results">
+    <li id="result-1">
+      <a id="result-link-1" href="list.html">Alpha Instruments — long product list</a>
+      <div class="snippet">A long, scrollable catalogue used to exercise scroll-to-read tasks.</div>
+    </li>
+    <li id="result-2">
+      <a id="result-link-2" href="menu.html">Beta Catalogue — hover menu demo</a>
+      <div class="snippet">A navigation menu whose submenu is only revealed on hover.</div>
+    </li>
+    <li id="result-3">
+      <a id="result-link-3" href="form.html">Gamma Registration — enrolment form</a>
+      <div class="snippet">A four-field enrolment form with a confirmation readback.</div>
+    </li>
+    <li id="result-4">
+      <a id="result-link-4" href="login.html">Delta Portal — sign in</a>
+      <div class="snippet">A simple login form used to exercise credential entry.</div>
+    </li>
+    <li id="result-5">
+      <a id="result-link-5" href="results2.html">Epsilon Docs — documentation index</a>
+      <div class="snippet">Part two of the fictional result set.</div>
+    </li>
+  </ol>
+
+  <div class="pager">
+    <a id="next-page" href="results2.html">Next page &rarr;</a>
+  </div>
+</body>
+</html>

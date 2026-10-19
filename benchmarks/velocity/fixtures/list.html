@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Alpha Instruments — long product list</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; padding: 32px; color: #0f172a; }
+    h1 { font-size: 20px; }
+    table { border-collapse: collapse; margin-top: 16px; width: 640px; }
+    th, td { border: 1px solid #cbd5e1; padding: 8px 12px; text-align: left; font-size: 14px; }
+    th { background: #f1f5f9; }
+    #bottom-marker { margin: 24px 0; padding: 12px; background: #eff6ff; color: #1e3a8a; border-radius: 6px; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <h1 id="list-title">Alpha Instruments — product list</h1>
+  <table id="product-table">
+    <thead><tr><th>Item</th><th>Code</th><th>Description</th></tr></thead>
+    <tbody id="product-rows"></tbody>
+  </table>
+  <div id="bottom-marker">End of list.</div>
+  <script>
+    var rows = document.getElementById('product-rows');
+    for (var i = 1; i <= 200; i++) {
+      var code = 'ITEM-' + String(i).padStart(4, '0');
+      var tr = document.createElement('tr');
+      tr.id = 'row-' + String(i).padStart(4, '0');
+      var label = (i === 200) ? 'Pressure Calibrator (final entry, last on the page)' : 'Instrument ' + i;
+      tr.innerHTML = '<td>' + i + '</td><td id="code-' + String(i).padStart(4, '0') + '">' + code + '</td><td>' + label + '</td>';
+      rows.appendChild(tr);
+    }
+    document.getElementById('bottom-marker').textContent =
+      'End of list. Last item code: ITEM-0200.';
+  </script>
+</body>
+</html>

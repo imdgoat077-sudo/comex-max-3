@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Beta Catalogue — hover menu demo</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; padding: 32px; color: #0f172a; }
+    h1 { font-size: 20px; }
+    nav { margin-top: 20px; }
+    ul.menu { list-style: none; padding: 0; margin: 0; display: flex; gap: 24px; }
+    li.menu-item { position: relative; padding: 8px 12px; border: 1px solid #cbd5e1; border-radius: 6px; background: #f8fafc; cursor: default; }
+    /* The submenu is display:none until revealed, so it is absent from the accessibility tree. */
+    ul.submenu { display: none; position: absolute; top: 100%; left: 0; margin: 4px 0 0; padding: 6px 0; list-style: none; background: #ffffff; border: 1px solid #cbd5e1; border-radius: 6px; min-width: 180px; z-index: 10; }
+    ul.submenu.open { display: block; }
+    ul.submenu li { padding: 6px 14px; font-size: 14px; }
+    #reveal-status { margin-top: 24px; color: #475569; font-size: 14px; }
+  </style>
+</head>
+<body>
+  <h1 id="menu-title">Beta Catalogue — hover menu demo</h1>
+
+  <nav>
+    <ul class="menu">
+      <li class="menu-item" id="menu-home">Home</li>
+      <li class="menu-item" id="menu-products">Products
+        <ul class="submenu" id="products-submenu">
+          <li id="submenu-sensors">Sensors</li>
+          <li id="submenu-controllers">Controllers</li>
+          <li id="submenu-calibrators">Calibrators</li>
+        </ul>
+      </li>
+      <li class="menu-item" id="menu-support">Support</li>
+    </ul>
+  </nav>
+
+  <div id="reveal-status">Submenu hidden. Hover over Products to reveal it.</div>
+
+  <script>
+    var products = document.getElementById('menu-products');
+    var submenu = document.getElementById('products-submenu');
+    products.addEventListener('mouseenter', function () {
+      submenu.classList.add('open');
+      document.getElementById('reveal-status').textContent = 'Submenu revealed.';
+    });
+  </script>
+</body>
+</html>

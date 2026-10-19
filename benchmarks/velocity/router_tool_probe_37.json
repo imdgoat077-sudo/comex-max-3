@@ -1,0 +1,719 @@
+{
+  "generated_at": "2026-10-18T15:35:16",
+  "router": "http://localhost:20128/v1",
+  "trials": 3,
+  "models": [
+    {
+      "model": "ag/gemini-3.7-flash-high",
+      "calls": 15,
+      "errors": [
+        "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-high] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status\\\": \\\"NOT_FOUND\\\"\\n  }\\n}\\n (r",
+        "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-high] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 59s)\"}}",
+        "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-high] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 59s)\"}}"
+      ],
+      "error_count": 15,
+      "correct": 0,
+      "batched_sequence_calls": 0,
+      "evaluated": 0,
+      "correct_rate": null,
+      "args_parse_failures": 0,
+      "missing_key_failures": 0,
+      "empty_content": 0,
+      "latency_ms_median": null,
+      "by_case": {},
+      "rows": [
+        {
+          "case": "navigate",
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-high] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status\\\": \\\"NOT_FOUND\\\"\\n  }\\n}\\n (r",
+          "latency_ms": 2811
+        },
+        {
+          "case": "navigate",
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-high] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 59s)\"}}",
+          "latency_ms": 8
+        },
+        {
+          "case": "navigate",
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-high] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 59s)\"}}",
+          "latency_ms": 4
+        },
+        {
+          "case": "click",
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-high] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 59s)\"}}",
+          "latency_ms": 5
+        },
+        {
+          "case": "click",
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-high] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 59s)\"}}",
+          "latency_ms": 4
+        },
+        {
+          "case": "click",
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-high] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 59s)\"}}",
+          "latency_ms": 4
+        },
+        {
+          "case": "extract",
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-high] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 59s)\"}}",
+          "latency_ms": 4
+        },
+        {
+          "case": "extract",
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-high] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 59s)\"}}",
+          "latency_ms": 4
+        },
+        {
+          "case": "extract",
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-high] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 59s)\"}}",
+          "latency_ms": 3
+        },
+        {
+          "case": "multi",
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-high] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 59s)\"}}",
+          "latency_ms": 3
+        },
+        {
+          "case": "multi",
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-high] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 59s)\"}}",
+          "latency_ms": 3
+        },
+        {
+          "case": "multi",
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-high] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 59s)\"}}",
+          "latency_ms": 3
+        },
+        {
+          "case": "no_tool",
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-high] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 59s)\"}}",
+          "latency_ms": 3
+        },
+        {
+          "case": "no_tool",
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-high] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 59s)\"}}",
+          "latency_ms": 2
+        },
+        {
+          "case": "no_tool",
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-high] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 59s)\"}}",
+          "latency_ms": 2
+        }
+      ]
+    },
+    {
+      "model": "ag/gemini-3.7-flash-medium",
+      "calls": 15,
+      "errors": [
+        "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-medium] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status\\\": \\\"NOT_FOUND\\\"\\n  }\\n}\\n ",
+        "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-medium] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 58s)\"}}",
+        "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-medium] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 58s)\"}}"
+      ],
+      "error_count": 15,
+      "correct": 0,
+      "batched_sequence_calls": 0,
+      "evaluated": 0,
+      "correct_rate": null,
+      "args_parse_failures": 0,
+      "missing_key_failures": 0,
+      "empty_content": 0,
+      "latency_ms_median": null,
+      "by_case": {},
+      "rows": [
+        {
+          "case": "navigate",
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-medium] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status\\\": \\\"NOT_FOUND\\\"\\n  }\\n}\\n ",
+          "latency_ms": 1480
+        },
+        {
+          "case": "navigate",
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-medium] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 58s)\"}}",
+          "latency_ms": 8
+        },
+        {
+          "case": "navigate",
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-medium] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 58s)\"}}",
+          "latency_ms": 6
+        },
+        {
+          "case": "click",
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-medium] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 58s)\"}}",
+          "latency_ms": 5
+        },
+        {
+          "case": "click",
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-medium] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 58s)\"}}",
+          "latency_ms": 4
+        },
+        {
+          "case": "click",
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-medium] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 58s)\"}}",
+          "latency_ms": 3
+        },
+        {
+          "case": "extract",
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-medium] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 58s)\"}}",
+          "latency_ms": 3
+        },
+        {
+          "case": "extract",
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-medium] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 58s)\"}}",
+          "latency_ms": 4
+        },
+        {
+          "case": "extract",
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-medium] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 58s)\"}}",
+          "latency_ms": 4
+        },
+        {
+          "case": "multi",
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-medium] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 58s)\"}}",
+          "latency_ms": 4
+        },
+        {
+          "case": "multi",
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-medium] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 58s)\"}}",
+          "latency_ms": 4
+        },
+        {
+          "case": "multi",
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-medium] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 58s)\"}}",
+          "latency_ms": 4
+        },
+        {
+          "case": "no_tool",
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-medium] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 58s)\"}}",
+          "latency_ms": 4
+        },
+        {
+          "case": "no_tool",
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-medium] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 58s)\"}}",
+          "latency_ms": 3
+        },
+        {
+          "case": "no_tool",
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-medium] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 58s)\"}}",
+          "latency_ms": 3
+        }
+      ]
+    },
+    {
+      "model": "ag/gemini-3.7-flash-low",
+      "calls": 15,
+      "errors": [
+        "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-low] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status\\\": \\\"NOT_FOUND\\\"\\n  }\\n}\\n (re",
+        "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-low] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 56s)\"}}",
+        "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-low] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 56s)\"}}"
+      ],
+      "error_count": 15,
+      "correct": 0,
+      "batched_sequence_calls": 0,
+      "evaluated": 0,
+      "correct_rate": null,
+      "args_parse_failures": 0,
+      "missing_key_failures": 0,
+      "empty_content": 0,
+      "latency_ms_median": null,
+      "by_case": {},
+      "rows": [
+        {
+          "case": "navigate",
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-low] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status\\\": \\\"NOT_FOUND\\\"\\n  }\\n}\\n (re",
+          "latency_ms": 2162
+        },
+        {
+          "case": "navigate",
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-low] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 56s)\"}}",
+          "latency_ms": 8
+        },
+        {
+          "case": "navigate",
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-low] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 56s)\"}}",
+          "latency_ms": 5
+        },
+        {
+          "case": "click",
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-low] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 56s)\"}}",
+          "latency_ms": 4
+        },
+        {
+          "case": "click",
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-low] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 56s)\"}}",
+          "latency_ms": 4
+        },
+        {
+          "case": "click",
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-low] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 56s)\"}}",
+          "latency_ms": 4
+        },
+        {
+          "case": "extract",
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-low] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 56s)\"}}",
+          "latency_ms": 4
+        },
+        {
+          "case": "extract",
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-low] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 56s)\"}}",
+          "latency_ms": 3
+        },
+        {
+          "case": "extract",
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-low] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 56s)\"}}",
+          "latency_ms": 4
+        },
+        {
+          "case": "multi",
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-low] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 56s)\"}}",
+          "latency_ms": 4
+        },
+        {
+          "case": "multi",
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-low] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 56s)\"}}",
+          "latency_ms": 3
+        },
+        {
+          "case": "multi",
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-low] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 56s)\"}}",
+          "latency_ms": 3
+        },
+        {
+          "case": "no_tool",
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-low] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 56s)\"}}",
+          "latency_ms": 3
+        },
+        {
+          "case": "no_tool",
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-low] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 56s)\"}}",
+          "latency_ms": 3
+        },
+        {
+          "case": "no_tool",
+          "error": "HTTP 503: {\"error\":{\"message\":\"[antigravity/gemini-3.7-flash-low] [404]: {\\n  \\\"error\\\": {\\n    \\\"code\\\": 404,\\n    \\\"message\\\": \\\"Requested entity was not found.\\\",\\n    \\\"status (reset after 1m 55s)\"}}",
+          "latency_ms": 3
+        }
+      ]
+    },
+    {
+      "model": "ag/gemini-3.8-flash",
+      "calls": 15,
+      "errors": [],
+      "error_count": 0,
+      "correct": 14,
+      "batched_sequence_calls": 0,
+      "evaluated": 15,
+      "correct_rate": 0.933,
+      "args_parse_failures": 0,
+      "missing_key_failures": 0,
+      "empty_content": 0,
+      "latency_ms_median": 3471.0,
+      "by_case": {
+        "navigate": 1.0,
+        "click": 1.0,
+        "extract": 1.0,
+        "multi": 0.67,
+        "no_tool": 1.0
+      },
+      "rows": [
+        {
+          "case": "navigate",
+          "latency_ms": 4567.0,
+          "tool_calls": [
+            "browser_navigate"
+          ],
+          "correct": true,
+          "batched": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "navigate"
+        },
+        {
+          "case": "navigate",
+          "latency_ms": 4554.8,
+          "tool_calls": [
+            "browser_navigate"
+          ],
+          "correct": true,
+          "batched": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "navigate"
+        },
+        {
+          "case": "navigate",
+          "latency_ms": 4014.4,
+          "tool_calls": [
+            "browser_navigate"
+          ],
+          "correct": true,
+          "batched": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "navigate"
+        },
+        {
+          "case": "click",
+          "latency_ms": 3471.0,
+          "tool_calls": [
+            "browser_click"
+          ],
+          "correct": true,
+          "batched": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "click"
+        },
+        {
+          "case": "click",
+          "latency_ms": 2418.5,
+          "tool_calls": [
+            "browser_click"
+          ],
+          "correct": true,
+          "batched": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "click"
+        },
+        {
+          "case": "click",
+          "latency_ms": 3006.0,
+          "tool_calls": [
+            "browser_click"
+          ],
+          "correct": true,
+          "batched": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "click"
+        },
+        {
+          "case": "extract",
+          "latency_ms": 2983.8,
+          "tool_calls": [
+            "browser_extract"
+          ],
+          "correct": true,
+          "batched": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "extract"
+        },
+        {
+          "case": "extract",
+          "latency_ms": 3326.1,
+          "tool_calls": [
+            "browser_extract"
+          ],
+          "correct": true,
+          "batched": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "extract"
+        },
+        {
+          "case": "extract",
+          "latency_ms": 3840.7,
+          "tool_calls": [
+            "browser_extract"
+          ],
+          "correct": true,
+          "batched": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "extract"
+        },
+        {
+          "case": "multi",
+          "latency_ms": 5666.6,
+          "tool_calls": [
+            "browser_inspect"
+          ],
+          "correct": true,
+          "batched": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "multi"
+        },
+        {
+          "case": "multi",
+          "latency_ms": 3262.3,
+          "tool_calls": [
+            "search_memory"
+          ],
+          "correct": false,
+          "batched": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "multi"
+        },
+        {
+          "case": "multi",
+          "latency_ms": 3903.7,
+          "tool_calls": [
+            "browser_inspect"
+          ],
+          "correct": true,
+          "batched": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "multi"
+        },
+        {
+          "case": "no_tool",
+          "latency_ms": 3684.7,
+          "tool_calls": [],
+          "correct": true,
+          "batched": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 1,
+          "id": "no_tool"
+        },
+        {
+          "case": "no_tool",
+          "latency_ms": 3384.8,
+          "tool_calls": [],
+          "correct": true,
+          "batched": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 1,
+          "id": "no_tool"
+        },
+        {
+          "case": "no_tool",
+          "latency_ms": 2349.3,
+          "tool_calls": [],
+          "correct": true,
+          "batched": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 1,
+          "id": "no_tool"
+        }
+      ]
+    },
+    {
+      "model": "ag/gemini-3.8-flash-low",
+      "calls": 15,
+      "errors": [],
+      "error_count": 0,
+      "correct": 15,
+      "batched_sequence_calls": 0,
+      "evaluated": 15,
+      "correct_rate": 1.0,
+      "args_parse_failures": 0,
+      "missing_key_failures": 0,
+      "empty_content": 0,
+      "latency_ms_median": 2764.5,
+      "by_case": {
+        "navigate": 1.0,
+        "click": 1.0,
+        "extract": 1.0,
+        "multi": 1.0,
+        "no_tool": 1.0
+      },
+      "rows": [
+        {
+          "case": "navigate",
+          "latency_ms": 3688.6,
+          "tool_calls": [
+            "browser_navigate"
+          ],
+          "correct": true,
+          "batched": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "navigate"
+        },
+        {
+          "case": "navigate",
+          "latency_ms": 2764.5,
+          "tool_calls": [
+            "browser_navigate"
+          ],
+          "correct": true,
+          "batched": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "navigate"
+        },
+        {
+          "case": "navigate",
+          "latency_ms": 2519.4,
+          "tool_calls": [
+            "browser_navigate"
+          ],
+          "correct": true,
+          "batched": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "navigate"
+        },
+        {
+          "case": "click",
+          "latency_ms": 4444.6,
+          "tool_calls": [
+            "browser_click"
+          ],
+          "correct": true,
+          "batched": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "click"
+        },
+        {
+          "case": "click",
+          "latency_ms": 2662.3,
+          "tool_calls": [
+            "browser_click"
+          ],
+          "correct": true,
+          "batched": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "click"
+        },
+        {
+          "case": "click",
+          "latency_ms": 2485.8,
+          "tool_calls": [
+            "browser_click"
+          ],
+          "correct": true,
+          "batched": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "click"
+        },
+        {
+          "case": "extract",
+          "latency_ms": 3094.3,
+          "tool_calls": [
+            "browser_extract"
+          ],
+          "correct": true,
+          "batched": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "extract"
+        },
+        {
+          "case": "extract",
+          "latency_ms": 2723.1,
+          "tool_calls": [
+            "browser_extract"
+          ],
+          "correct": true,
+          "batched": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "extract"
+        },
+        {
+          "case": "extract",
+          "latency_ms": 3210.0,
+          "tool_calls": [
+            "browser_extract"
+          ],
+          "correct": true,
+          "batched": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "extract"
+        },
+        {
+          "case": "multi",
+          "latency_ms": 3162.5,
+          "tool_calls": [
+            "browser_inspect"
+          ],
+          "correct": true,
+          "batched": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "multi"
+        },
+        {
+          "case": "multi",
+          "latency_ms": 2412.3,
+          "tool_calls": [
+            "browser_inspect"
+          ],
+          "correct": true,
+          "batched": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "multi"
+        },
+        {
+          "case": "multi",
+          "latency_ms": 2909.1,
+          "tool_calls": [
+            "browser_inspect"
+          ],
+          "correct": true,
+          "batched": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 0,
+          "id": "multi"
+        },
+        {
+          "case": "no_tool",
+          "latency_ms": 2444.8,
+          "tool_calls": [],
+          "correct": true,
+          "batched": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 1,
+          "id": "no_tool"
+        },
+        {
+          "case": "no_tool",
+          "latency_ms": 3673.5,
+          "tool_calls": [],
+          "correct": true,
+          "batched": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 1,
+          "id": "no_tool"
+        },
+        {
+          "case": "no_tool",
+          "latency_ms": 2445.3,
+          "tool_calls": [],
+          "correct": true,
+          "batched": false,
+          "args_parse_ok": true,
+          "missing_keys": [],
+          "content_chars": 1,
+          "id": "no_tool"
+        }
+      ]
+    }
+  ]
+}
