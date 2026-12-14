@@ -1,0 +1,20 @@
+{
+ "multi": {
+  "trials": 1,
+  "success": 0,
+  "wall_s_median": 315.44,
+  "wall_s_all": [
+   315.44
+  ],
+  "tool_calls_median": 19,
+  "papers_median": 12,
+  "papers_all": [
+   12
+  ],
+  "reachable_paper_links": 8,
+  "checked_paper_links": 12,
+  "planning_s_median": 5.49,
+  "slowest_worker_s_median": 283.81,
+  "after_workers_s_median": 26.12
+ }
+}

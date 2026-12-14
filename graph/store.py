@@ -1341,22 +1341,19 @@ class AgentGraphStore:
 
             return consolidated
 
-    def find_skills_for_domain(self, domain: str, limit: int = 5) -> list[dict]:
-        """Skills worth offering on a site (demoted ones are kept for inspection but never offered)."""
+    def find_skills_for_domain(
+        self,
+        domain: str,
+        limit: int = 5,
+        *,
+        task_text: str = "",
+        include_wildcard: bool = False,
+    ) -> list[dict]:
+        """Skills worth offering on a site (exact domain only by default; wildcard '*' excluded unless opted in)."""
         with self._lock:
-            query = """
-            MATCH (s:Skill)
-            WHERE (s.domain = $domain OR s.domain = $www OR s.domain = '*') AND s.status <> 'demoted'
-            RETURN s
-            ORDER BY s.success_count DESC, s.usage_count DESC
-            LIMIT $limit
-            """
             bare = (domain or "").lower().removeprefix("www.")  # older skills were saved with "www."
-            res = self.conn.execute(query, {"domain": bare, "www": f"www.{bare}", "limit": limit})
-            skills = []
-            while res.has_next():
-                s = res.get_next()[0]
-                skills.append({
+            def _row_to_skill(s) -> dict:
+                return {
                     "id": s.get("id"),
                     "name": s.get("name"),
                     "domain": s.get("domain"),
@@ -1370,8 +1367,57 @@ class AgentGraphStore:
                     "check_json": s.get("check_json") or "",
                     "task": s.get("task") or "",
                     "source_run_id": s.get("source_run_id") or "",
-                })
-            return skills
+                }
+
+            skills: list[dict] = []
+            if bare:
+                query = """
+                MATCH (s:Skill)
+                WHERE (s.domain = $domain OR s.domain = $www) AND coalesce(s.status, 'active') <> 'demoted'
+                RETURN s
+                ORDER BY s.success_count DESC, s.usage_count DESC
+                LIMIT $limit
+                """
+                res = self.conn.execute(query, {"domain": bare, "www": f"www.{bare}", "limit": limit})
+                while res.has_next():
+                    skills.append(_row_to_skill(res.get_next()[0]))
+
+            if include_wildcard and len(skills) < limit:
+                import re as _re
+                _generic = {
+                    "browser", "page", "loop", "solver", "play", "game", "board",
+                    "script", "auto", "click", "python", "harness", "site", "web",
+                    "help", "task", "find", "open", "read", "data",
+                }
+                task_tokens = {
+                    t for t in _re.findall(r"[a-z0-9]+", (task_text or "").lower())
+                    if len(t) >= 3 and t not in _generic
+                }
+                w_query = """
+                MATCH (s:Skill)
+                WHERE s.domain = '*' AND coalesce(s.status, 'active') <> 'demoted'
+                RETURN s
+                ORDER BY s.success_count DESC, s.usage_count DESC
+                """
+                w_res = self.conn.execute(w_query)
+                seen_ids = {sk["id"] for sk in skills}
+                while w_res.has_next() and len(skills) < limit:
+                    sk = _row_to_skill(w_res.get_next()[0])
+                    if sk["id"] in seen_ids:
+                        continue
+                    # When task_text is supplied, gate '*' skills by task keyword relevance
+                    if bare and task_text and task_tokens:
+                        sk_tokens = {
+                            t for t in _re.findall(r"[a-z0-9]+", f"{sk['name']} {sk['description']}".lower())
+                            if len(t) >= 3 and t not in _generic
+                        }
+                        if not (task_tokens & sk_tokens):
+                            continue
+                    elif bare and task_text and not task_tokens:
+                        continue
+                    seen_ids.add(sk["id"])
+                    skills.append(sk)
+            return skills[:limit]
 
     def record_reflection(self, agent_id: str, is_novel: bool, novelty_reason: str,
                           critique: str, lesson_learned: str, suggested_skill_name: str = "") -> str:
@@ -1739,17 +1785,27 @@ class AgentGraphStore:
 
     def record_skill_use(self, skill_ids: list, success: bool) -> None:
         """
-        Recipe skills offered to a run: one more use, and one more success if the run succeeded. Program skills are not
-        touched here: they are credited only by an independent check of their result (record_program_skill_check).
+        Recipe skills offered to a run: count use, success or failure, and demote recipe skills that keep failing
+        (SKILL_DEMOTE_FAILURES+ failures and failing more often than succeeding). Program skills are not touched here:
+        they are credited only by an independent check of their result (record_program_skill_check).
         """
         if not skill_ids:
             return
         with self._lock:
+            now = _utcnow()
             for sid in skill_ids:
                 self.conn.execute(
-                    "MATCH (s:Skill {id: $id}) WHERE s.kind <> 'program' "
-                    "SET s.usage_count = s.usage_count + 1, s.success_count = s.success_count + $ok",
-                    {"id": sid, "ok": 1 if success else 0})
+                    "MATCH (s:Skill {id: $id}) WHERE coalesce(s.kind, 'recipe') <> 'program' "
+                    "SET s.usage_count = coalesce(s.usage_count, 0) + 1, "
+                    "s.success_count = coalesce(s.success_count, 0) + $ok, "
+                    "s.failure_count = coalesce(s.failure_count, 0) + $bad, "
+                    "s.updated_at = $now",
+                    {"id": sid, "ok": 1 if success else 0, "bad": 0 if success else 1, "now": now})
+                self.conn.execute(
+                    "MATCH (s:Skill {id: $id}) WHERE coalesce(s.kind, 'recipe') <> 'program' "
+                    "AND coalesce(s.failure_count, 0) >= $n AND coalesce(s.failure_count, 0) > coalesce(s.success_count, 0) "
+                    "SET s.status = 'demoted'",
+                    {"id": sid, "n": SKILL_DEMOTE_FAILURES})
 
     def save_program_skill(self, name: str, domain: str, description: str, code: str, check_json: str, task: str,
                            run_id: str, agent_id: str | None = None) -> str:

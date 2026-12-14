@@ -88,6 +88,9 @@ def execute_fast_path_adapter(
 
     # 2. Configure environment
     env = os.environ.copy()
+    # No telemetry or session recordings for Comex's own fast-path runs: both add latency to every call.
+    env["BH_TELEMETRY"] = "0"
+    env["BH_RECORD"] = "0"
     if default_cdp_url.startswith("ws"):
         env["BU_CDP_WS"] = default_cdp_url
     else:

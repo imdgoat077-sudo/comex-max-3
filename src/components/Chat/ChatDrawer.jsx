@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import {
   X, ArrowUp, Square, Copy, Check, ChevronRight, ChevronDown, Brain, ArrowLeft,
   SquarePen, RefreshCw, Trash2, Plus, Circle, Minus, ExternalLink, Users, User, CornerDownLeft, Plane, Search, FileText, Scale, Newspaper, History
@@ -261,6 +261,202 @@ function helperRun(helpers) {
   };
 }
 
+// ── The single agent's event stream ───────────────────────────────────────────────────────────────
+// The backend sends whole events, not tokens, and a burst of them can arrive in one chunk. Each event is folded into
+// the assistant message's state by this one function, so a burst can be applied in a single React update.
+
+// The step label an event puts on the tab the agent drives, or null when the event is not about the current step.
+function stepLabelForEvent(type, data) {
+  if (type === 'thinking') return data.detail || 'Reading your request';
+  if (type === 'planning') return data.detail || 'Working out the next step';
+  if (type === 'step') return data.label;
+  if (type === 'step_done') return 'Working out the next step';
+  return null;
+}
+
+function isFinalEvent(type, data) {
+  return type === 'done' || type === 'completed' || data.type === 'result' || data.type === 'chat' || Boolean(data.done);
+}
+
+function applyAgentEvent(msg, ev) {
+  const { type, data, outcome, final } = ev;
+  const curActivity = [...(msg.activity || [])];
+
+  if (type === 'thinking') {
+    return { ...msg, statusLabel: data.detail || 'Reading your request', thinking: data.detail };
+  }
+
+  if (type === 'planning') {
+    return { ...msg, statusLabel: data.detail || 'Working out the next step' };
+  }
+
+  if (type.startsWith('helper_')) {
+    const helpers = [...(msg.helpers || [])];
+    const idx = helpers.findIndex((h) => h.taskId === data.agent_id);
+    const base = idx >= 0 ? helpers[idx] : {
+      taskId: data.agent_id, description: data.description, status: 'running', startedAt: Date.now(),
+    };
+    let next = { ...base, tabId: data.tab_id || base.tabId };
+    if (type === 'helper_progress') { next.currentStep = data.label; next.stepCount = (next.stepCount || 0) + 1; }
+    if (type === 'helper_finished') {
+      next = { ...next, status: data.status, endedAt: Date.now(), currentStep: null,
+        error: data.status === 'completed' ? null : data.error };
+    }
+    if (idx >= 0) helpers[idx] = next; else helpers.push(next);
+    return { ...msg, helpers };
+  }
+
+  if (type === 'step') {
+    const existingIdx = curActivity.findIndex((a) => a.step === data.step);
+    if (existingIdx >= 0) {
+      curActivity[existingIdx] = { ...curActivity[existingIdx], ...data };
+    } else {
+      curActivity.push({
+        id: `step_${data.step}_${Date.now()}`,
+        step: data.step,
+        tool: data.tool,
+        label: data.label,
+        status: 'running',
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+      });
+    }
+    return { ...msg, activity: curActivity, statusLabel: data.label };
+  }
+
+  if (type === 'step_done') {
+    const existingIdx = curActivity.findIndex((a) => a.step === data.step);
+    if (existingIdx >= 0) {
+      curActivity[existingIdx] = { ...curActivity[existingIdx], status: data.success ? 'done' : 'failed' };
+    }
+    // The step is over; until the next one starts the model is choosing what to do.
+    return { ...msg, activity: curActivity, statusLabel: 'Working out the next step' };
+  }
+
+  if (final) {
+    const finalContent = outcome.content || outcome.text;
+    const isConv = outcome.is_conversational;
+    const statusLbl = outcome.status === 'failed'
+      ? "Couldn't finish"
+      : (outcome.status === 'stopped'
+        ? 'Stopped'
+        : (outcome.fast_path ? 'Used a saved shortcut' : (isConv ? '' : 'Done')));
+    return {
+      ...msg,
+      helpers: settleAgents(msg.helpers),
+      text: finalContent,
+      content: finalContent,
+      status: outcome.status,
+      statusLabel: statusLbl,
+      is_conversational: isConv,
+      fast_path: outcome.fast_path,
+      adapter_name: outcome.adapter_name,
+      task_outcome: outcome.task_outcome,
+      isStreaming: false
+    };
+  }
+
+  return msg;
+}
+
+// One update per frame instead of one per event. `done` flushes at once so the answer never waits for a frame.
+const nextFrame = (cb) => (typeof requestAnimationFrame === 'function' ? requestAnimationFrame(cb) : setTimeout(cb, 16));
+const cancelFrame = (handle) => {
+  if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(handle);
+  else clearTimeout(handle);
+};
+
+// One reply. Memoized: agent events rewrite a single message, and the rest of the transcript must not re-render with it.
+// Every prop is either the message itself or stable (state values and useCallback handlers).
+const MessageBody = React.memo(function MessageBody({
+  msg, isLatest, swarmAnimation, stepsOpen, copied, onOpenTab, onToggleSteps, onCopy, onApproval,
+}) {
+  const isWorking = msg.status === 'working';
+  const text = msg.text || msg.content;
+  const steps = msg.activity || [];
+
+  return (
+    <article className={`msg msg-assistant ${msg.status === 'failed' || msg.failed ? 'msg-failed' : ''} ${isWorking ? 'msg-working' : ''}`}>
+      {msg.kind === 'run' && <RunPanel run={msg.run} onOpenTab={onOpenTab} animation={swarmAnimation} />}
+      {msg.helpers?.length > 0 && <RunPanel run={helperRun(msg.helpers)} onOpenTab={onOpenTab} animation={swarmAnimation} />}
+
+      {isWorking ? (
+        <div className="live-row" role="status" aria-live="polite">
+          <OrbitMark />
+          <ShimmerLabel className="live-label" text={msg.statusLabel || 'Reading your request'} />
+          <ElapsedTime since={msg.startedAt} />
+        </div>
+      ) : steps.length > 0 && !msg.is_conversational ? (
+        <div className="steps-toggle-group">
+          <button
+            type="button"
+            className="steps-toggle"
+            onClick={() => onToggleSteps(msg.id)}
+            aria-expanded={stepsOpen}
+          >
+            <StatusIcon status={msg.status === 'completed' ? 'completed' : msg.status === 'stopped' ? 'cancelled' : 'failed'} />
+            <span>{msg.statusLabel || 'Done'} in {steps.length} {steps.length === 1 ? 'step' : 'steps'}</span>
+            {stepsOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+          </button>
+          {stepsOpen && (
+            <ol className="agent-steps agent-steps-history">
+              {steps.map((stepItem, idx) => (
+                <li key={stepItem.id || idx} className="agent-step" title={stepItem.tool || undefined}>
+                  <span className="agent-step-label">{stepItem.label || stepItem.message}</span>
+                  {stepItem.status === 'failed' && <span className="agent-step-note">didn’t work</span>}
+                </li>
+              ))}
+            </ol>
+          )}
+        </div>
+      ) : null}
+
+      {text && (
+        <div className="msg-body">
+          <MarkdownRenderer content={text} animate={isLatest && !msg.restored} />
+        </div>
+      )}
+
+      {msg.approval && (
+        <div className={`approval approval-${msg.approval.state}`} role="group" aria-label="Approval needed">
+          <p className="approval-question">Comex wants to: <strong>{msg.approval.action}</strong></p>
+          {msg.approval.state === 'pending' ? (
+            <div className="approval-actions">
+              <button type="button" className="btn btn-primary" onClick={() => onApproval(msg.id, msg.approval.runId, true)}>
+                Approve
+              </button>
+              <button type="button" className="btn btn-secondary" onClick={() => onApproval(msg.id, msg.approval.runId, false)}>
+                Decline
+              </button>
+              <span className="approval-note">Comex never checks out or pays.</span>
+            </div>
+          ) : (
+            <p className="approval-state" role="status">
+              {{ approved: 'Approved', declined: 'Declined', expired: 'No longer waiting for approval' }[msg.approval.state]}
+            </p>
+          )}
+        </div>
+      )}
+
+      {!isWorking && text && (
+        <div className="msg-footer">
+          <span>{msg.timestamp}</span>
+          {msg.durationMs != null && <span>{formatDuration(msg.durationMs)}</span>}
+          {msg.fast_path && <span className="msg-tag">Fast path</span>}
+          <button
+            type="button"
+            className="msg-copy"
+            onClick={() => onCopy(msg.id, msg.text)}
+            aria-label={copied ? 'Copied' : 'Copy reply'}
+            title="Copy"
+          >
+            {copied ? <Check size={13} /> : <Copy size={13} />}
+          </button>
+        </div>
+      )}
+    </article>
+  );
+});
+
 const SUGGESTIONS = {
   single: [
     { icon: Plane, text: 'Find the cheapest direct flight from Bengaluru to Delhi next Friday' },
@@ -346,6 +542,7 @@ export default function ChatDrawer({
   const [historyList, setHistoryList] = useState(null); // earlier conversations, for the history view
   const [input, setInput] = useState('');
   const [expandedActivity, setExpandedActivity] = useState({});
+  const toggleSteps = useCallback((id) => setExpandedActivity((prev) => ({ ...prev, [id]: !prev[id] })), []);
   const [copiedId, setCopiedId] = useState(null);
   const [activeDrawerTab, setActiveDrawerTab] = useState('chat'); // 'chat' | 'brain' | 'history'
   const [brainSection, setBrainSection] = useState('user_memory'); // 'user_memory' | 'skills' | 'reflections' | 'adapters' | 'settings'
@@ -523,18 +720,16 @@ export default function ChatDrawer({
     return () => window.removeEventListener('comex-agent-stop', onStop);
   }, []);
 
-  // While the single agent runs, mirror its current step onto the tab it is driving.
-  useEffect(() => {
-    Object.entries(runsRef.current).forEach(([gid, run]) => {
-      if (run.mode !== 'single' || !run.tabId) return;
-      const label = threads[gid]?.messages.find((m) => m.id === run.messageId)?.statusLabel;
-      if (label && label !== run.lastLabel) { run.lastLabel = label; markAgentStep(run.tabId, label); }
-    });
-  }, [threads]);
+  // While the single agent runs, its current step is written onto the tab it drives: the stream handlers do that
+  // directly. (Mirroring it from `threads` in an effect made every step round-trip through the main process, which
+  // answered with a fresh session snapshot and re-rendered the whole window.)
 
   // Widen the drawer while the conversation holds a table; back to normal for a new chat.
   // A width the user dragged to always wins.
-  const conversationHasTable = messages.some((m) => m.sender === 'assistant' && hasMarkdownTable(m.text || m.content));
+  const conversationHasTable = useMemo(
+    () => messages.some((m) => m.sender === 'assistant' && hasMarkdownTable(m.text || m.content)),
+    [messages],
+  );
   useEffect(() => {
     if (userSizedRef.current || !onWidthChange) return;
     onWidthChange(conversationHasTable ? Math.max(DRAWER_WIDTH, wideDrawerWidth()) : DRAWER_WIDTH);
@@ -591,10 +786,14 @@ export default function ChatDrawer({
   // Receive prompts submitted from the Comet-style landing page.
   useEffect(() => {
     const handleLandingPrompt = (event) => {
-      const prompt = event.detail?.prompt?.trim();
-      const { intent, mode } = event.detail || {};
+      const detail = event.detail || {};
+      detail.handled = true; // tells App the prompt was taken, so it stops re-sending it while this module loaded
+      const prompt = detail.prompt?.trim();
+      const { mode } = detail;
+      // `intent` is null when the classifier has not answered yet; the run then starts as a plain single-agent task
+      // and the classifier only gets to pre-navigate the tab when it comes back in time.
       if (mode) setIsMultiAgentMode(mode === 'multi');
-      if (prompt) handleSend(prompt, intent, mode);
+      if (prompt) handleSend(prompt, detail.intent ?? undefined, mode);
     };
 
     window.addEventListener('comex-landing-prompt', handleLandingPrompt);
@@ -604,6 +803,24 @@ export default function ChatDrawer({
   // Single Agent Direct Automation with Live Streaming Event Stream
   const executeSingleAgentAction = async (gid, text, taskId, controller, intent, messageId, conversationOptions = {}) => {
     const setMessages = setMessagesFor(gid);
+    // Events are collected and applied once per frame: the stream sends bursts, and one render per burst beats one per
+    // event. `done` flushes immediately so the answer never waits, and the frame is dropped when the run ends.
+    const pending = [];
+    let frame = 0;
+
+    const flushEvents = () => {
+      if (frame) { cancelFrame(frame); frame = 0; }
+      if (!pending.length) return;
+      const batch = pending.splice(0, pending.length);
+      setMessages((prev) => prev.map((msg) => (msg.id === messageId ? batch.reduce(applyAgentEvent, msg) : msg)));
+    };
+
+    const queueEvent = (ev) => {
+      pending.push(ev);
+      if (ev.final) flushEvents();
+      else if (!frame) frame = nextFrame(flushEvents);
+    };
+
     try {
       let buffer = '';
       let outcome = { status: 'completed', text: '', durationMs: null, task_outcome: null };
@@ -621,146 +838,72 @@ export default function ChatDrawer({
 
           if (line.startsWith('event:')) {
             currentEventType = line.replace(/^event:\s*/, '');
-          } else if (line.startsWith('data:')) {
-            const dataStr = line.replace(/^data:\s*/, '');
-            try {
-              const data = JSON.parse(dataStr);
+            continue;
+          }
+          if (!line.startsWith('data:')) continue;
 
-              // Synchronously update outcome outside React's batched state updater
-              if (currentEventType === 'done' || currentEventType === 'completed' || data.type === 'result' || data.type === 'chat' || data.done) {
-                const isFailed = data.stopped ? false : (data.success === false || Boolean(data.error));
-                if (data.agent_tab_ids) { outcome.agentTabIds = data.agent_tab_ids; outcome.resultTabId = data.result_tab_id || null; }
-                const isConv = Boolean(!isFailed && (data.is_conversational || data.type === 'chat'));
-                const errorText = data.error || data.metadata?.error;
-                const rawContent = data.content || data.text || data.result;
-                const fallbackSuccessText = isConv ? 'Hi. What would you like to do?' : 'Done.';
-                const finalContent = isFailed
-                  ? (errorText || rawContent || outcome.content || outcome.text || 'The agent could not complete the task.')
-                  : (rawContent || outcome.content || outcome.text || fallbackSuccessText);
+          let data;
+          try {
+            data = JSON.parse(line.replace(/^data:\s*/, ''));
+          } catch (je) {
+            console.warn('Error parsing SSE event:', je);
+            continue;
+          }
 
-                outcome = {
-                  agentTabIds: outcome.agentTabIds,
-                  resultTabId: outcome.resultTabId,
-                  status: data.stopped ? 'stopped' : isFailed ? 'failed' : 'completed',
-                  text: finalContent,
-                  content: finalContent,
-                  durationMs: data.durationMs || outcome.durationMs,
-                  is_conversational: isConv,
-                  fast_path: Boolean(!isFailed && (data.fast_path || outcome.fast_path)),
-                  adapter_name: isFailed ? null : (data.adapter_name || outcome.adapter_name),
-                  task_outcome: isFailed ? null : (data.metadata?.task_outcome || data.task_outcome || outcome.task_outcome || null)
-                };
-              }
+          const final = isFinalEvent(currentEventType, data);
 
-              if (currentEventType === 'tab_switched' && data.tab_id && runsRef.current[gid]) {
-                const run = runsRef.current[gid];
-                if (run.tabId && run.tabId !== data.tab_id) markAgentTab(run.tabId, 'idle');
-                run.tabId = data.tab_id;
-                markAgentTab(data.tab_id, 'working', 'Working in this tab');
-              }
+          // Synchronously update outcome outside React's batched state updater
+          if (final) {
+            const isFailed = data.stopped ? false : (data.success === false || Boolean(data.error));
+            if (data.agent_tab_ids) { outcome.agentTabIds = data.agent_tab_ids; outcome.resultTabId = data.result_tab_id || null; }
+            const isConv = Boolean(!isFailed && (data.is_conversational || data.type === 'chat'));
+            const errorText = data.error || data.metadata?.error;
+            const rawContent = data.content || data.text || data.result;
+            const fallbackSuccessText = isConv ? 'Hi. What would you like to do?' : 'Done.';
+            const finalContent = isFailed
+              ? (errorText || rawContent || outcome.content || outcome.text || 'The agent could not complete the task.')
+              : (rawContent || outcome.content || outcome.text || fallbackSuccessText);
 
-              setMessages((prev) => prev.map((msg) => {
-                if (msg.id !== messageId) return msg;
+            outcome = {
+              agentTabIds: outcome.agentTabIds,
+              resultTabId: outcome.resultTabId,
+              status: data.stopped ? 'stopped' : isFailed ? 'failed' : 'completed',
+              text: finalContent,
+              content: finalContent,
+              durationMs: data.durationMs || outcome.durationMs,
+              is_conversational: isConv,
+              fast_path: Boolean(!isFailed && (data.fast_path || outcome.fast_path)),
+              adapter_name: isFailed ? null : (data.adapter_name || outcome.adapter_name),
+              task_outcome: isFailed ? null : (data.metadata?.task_outcome || data.task_outcome || outcome.task_outcome || null)
+            };
+          }
 
-                const curActivity = [...(msg.activity || [])];
+          // The tab markers are main-process state, not React state: write them here rather than mirroring the
+          // transcript from an effect (which pushed a whole session snapshot back for every step).
+          if (currentEventType === 'tab_switched' && data.tab_id && runsRef.current[gid]) {
+            const run = runsRef.current[gid];
+            if (run.tabId && run.tabId !== data.tab_id) markAgentTab(run.tabId, 'idle');
+            run.tabId = data.tab_id;
+            markAgentTab(data.tab_id, 'working', 'Working in this tab');
+          }
 
-                if (currentEventType === 'thinking') {
-                  return {
-                    ...msg,
-                    statusLabel: data.detail || 'Reading your request',
-                    thinking: data.detail
-                  };
-                }
-
-                if (currentEventType === 'planning') {
-                  return {
-                    ...msg,
-                    statusLabel: data.detail || 'Working out the next step'
-                  };
-                }
-
-                if (currentEventType.startsWith('helper_')) {
-                  const helpers = [...(msg.helpers || [])];
-                  const idx = helpers.findIndex((h) => h.taskId === data.agent_id);
-                  const base = idx >= 0 ? helpers[idx] : {
-                    taskId: data.agent_id, description: data.description, status: 'running', startedAt: Date.now(),
-                  };
-                  let next = { ...base, tabId: data.tab_id || base.tabId };
-                  if (currentEventType === 'helper_progress') { next.currentStep = data.label; next.stepCount = (next.stepCount || 0) + 1; markAgentStep(data.tab_id || base.tabId, data.label); }
-                  if (currentEventType === 'helper_finished') {
-                    next = { ...next, status: data.status, endedAt: Date.now(), currentStep: null,
-                      error: data.status === 'completed' ? null : data.error };
-                  }
-                  if (idx >= 0) helpers[idx] = next; else helpers.push(next);
-                  return { ...msg, helpers };
-                }
-
-                if (currentEventType === 'step') {
-                  const existingIdx = curActivity.findIndex(a => a.step === data.step);
-                  if (existingIdx >= 0) {
-                    curActivity[existingIdx] = { ...curActivity[existingIdx], ...data };
-                  } else {
-                    curActivity.push({
-                      id: `step_${data.step}_${Date.now()}`,
-                      step: data.step,
-                      tool: data.tool,
-                      label: data.label,
-                      status: 'running',
-                      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
-                    });
-                  }
-                  return {
-                    ...msg,
-                    activity: curActivity,
-                    statusLabel: data.label
-                  };
-                }
-
-                if (currentEventType === 'step_done') {
-                  const existingIdx = curActivity.findIndex(a => a.step === data.step);
-                  if (existingIdx >= 0) {
-                    curActivity[existingIdx] = {
-                      ...curActivity[existingIdx],
-                      status: data.success ? 'done' : 'failed'
-                    };
-                  }
-                  // The step is over; until the next one starts the model is choosing what to do.
-                  return {
-                    ...msg,
-                    activity: curActivity,
-                    statusLabel: 'Working out the next step'
-                  };
-                }
-
-                if (currentEventType === 'done' || currentEventType === 'completed' || data.type === 'result' || data.type === 'chat' || data.done) {
-                  const finalContent = outcome.content || outcome.text;
-                  const isConv = outcome.is_conversational;
-                  const statusLbl = outcome.status === 'failed'
-                    ? "Couldn't finish"
-                    : (outcome.status === 'stopped'
-                      ? 'Stopped'
-                      : (outcome.fast_path ? 'Used a saved shortcut' : (isConv ? '' : 'Done')));
-                  return {
-                    ...msg,
-                    helpers: settleAgents(msg.helpers),
-                    text: finalContent,
-                    content: finalContent,
-                    status: outcome.status,
-                    statusLabel: statusLbl,
-                    is_conversational: isConv,
-                    fast_path: outcome.fast_path,
-                    adapter_name: outcome.adapter_name,
-                    task_outcome: outcome.task_outcome,
-                    isStreaming: false
-                  };
-                }
-
-                return msg;
-              }));
-            } catch (je) {
-              console.warn('Error parsing SSE event:', je);
+          const stepLabel = stepLabelForEvent(currentEventType, data);
+          if (stepLabel) {
+            const run = runsRef.current[gid];
+            if (run?.mode === 'single' && run.tabId && run.lastLabel !== stepLabel) {
+              run.lastLabel = stepLabel;
+              markAgentStep(run.tabId, stepLabel);
             }
           }
+
+          if (currentEventType === 'helper_progress') {
+            const helpers = threadsRef.current[gid]?.messages.find((m) => m.id === messageId)?.helpers || [];
+            markAgentStep(data.tab_id || helpers.find((h) => h.taskId === data.agent_id)?.tabId, data.label);
+          }
+
+          // A bare `message` event changes nothing; skipping it saves a render.
+          if (!final && currentEventType === 'message') continue;
+          queueEvent({ type: currentEventType, data, outcome, final });
         }
       };
 
@@ -829,6 +972,8 @@ export default function ChatDrawer({
     } catch (err) {
       if (err.name === 'AbortError') return { status: 'stopped', text: 'The task was stopped by the user.' };
       return { status: 'failed', text: "Can't reach the Comex agent service at " + AGENT_SERVICE.replace(/^https?:\/\//, '') + ". Start it with `python agent_service.py`, then try again." };
+    } finally {
+      flushEvents();
     }
   };
 
@@ -861,7 +1006,7 @@ export default function ChatDrawer({
     }
   };
 
-  const respondToApproval = async (messageId, runId, approved) => {
+  const respondToApproval = useCallback(async (messageId, runId, approved) => {
     setMessages((prev) => prev.map((m) => m.id === messageId && m.approval
       ? { ...m, approval: { ...m.approval, state: approved ? 'approved' : 'declined' } }
       : m));
@@ -870,7 +1015,7 @@ export default function ChatDrawer({
     } catch (err) {
       console.warn('Approval response failed:', err);
     }
-  };
+  }, [setMessages]);
 
   const stopSwarm = async (gid) => {
     const active = runsRef.current[gid];
@@ -1138,11 +1283,11 @@ export default function ChatDrawer({
     }
   };
 
-  const handleCopy = (id, text) => {
+  const handleCopy = useCallback((id, text) => {
     navigator.clipboard.writeText(text || '');
     setCopiedId(id);
     setTimeout(() => setCopiedId(null), 2000);
-  };
+  }, []);
 
   const handleNewChat = async () => {
     if (isTyping || !groupId) return;
@@ -1202,86 +1347,7 @@ export default function ChatDrawer({
 
   const latestAssistantId = [...messages].reverse().find((m) => m.sender === 'assistant')?.id;
 
-  const renderFooter = (msg) => (
-    <div className="msg-footer">
-      <span>{msg.timestamp}</span>
-      {msg.durationMs != null && <span>{formatDuration(msg.durationMs)}</span>}
-      {msg.fast_path && <span className="msg-tag">Fast path</span>}
-      <button
-        type="button"
-        className="msg-copy"
-        onClick={() => handleCopy(msg.id, msg.text)}
-        aria-label={copiedId === msg.id ? 'Copied' : 'Copy reply'}
-        title="Copy"
-      >
-        {copiedId === msg.id ? <Check size={13} /> : <Copy size={13} />}
-      </button>
-    </div>
-  );
-
-  const renderSingleAgentWorking = (msg) => (
-    <div className="live-row" role="status" aria-live="polite">
-      <OrbitMark />
-      <ShimmerLabel className="live-label" text={msg.statusLabel || 'Reading your request'} />
-      <ElapsedTime since={msg.startedAt} />
-    </div>
-  );
-
-  const renderStepsToggle = (msg) => {
-    const steps = msg.activity || [];
-    if (steps.length === 0 || msg.is_conversational) return null;
-    const open = Boolean(expandedActivity[msg.id]);
-    return (
-      <div className="steps-toggle-group">
-        <button
-          type="button"
-          className="steps-toggle"
-          onClick={() => setExpandedActivity((prev) => ({ ...prev, [msg.id]: !prev[msg.id] }))}
-          aria-expanded={open}
-        >
-          <StatusIcon status={msg.status === 'completed' ? 'completed' : msg.status === 'stopped' ? 'cancelled' : 'failed'} />
-          <span>{msg.statusLabel || 'Done'} in {steps.length} {steps.length === 1 ? 'step' : 'steps'}</span>
-          {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-        </button>
-        {open && (
-          <ol className="agent-steps agent-steps-history">
-            {steps.map((stepItem, idx) => (
-              <li key={stepItem.id || idx} className="agent-step" title={stepItem.tool || undefined}>
-                <span className="agent-step-label">{stepItem.label || stepItem.message}</span>
-                {stepItem.status === 'failed' && <span className="agent-step-note">didn’t work</span>}
-              </li>
-            ))}
-          </ol>
-        )}
-      </div>
-    );
-  };
-
-  const renderApproval = (msg) => {
-    const { approval } = msg;
-    if (!approval) return null;
-    return (
-      <div className={`approval approval-${approval.state}`} role="group" aria-label="Approval needed">
-        <p className="approval-question">Comex wants to: <strong>{approval.action}</strong></p>
-        {approval.state === 'pending' ? (
-          <div className="approval-actions">
-            <button type="button" className="btn btn-primary" onClick={() => respondToApproval(msg.id, approval.runId, true)}>
-              Approve
-            </button>
-            <button type="button" className="btn btn-secondary" onClick={() => respondToApproval(msg.id, approval.runId, false)}>
-              Decline
-            </button>
-            <span className="approval-note">Comex never checks out or pays.</span>
-          </div>
-        ) : (
-          <p className="approval-state" role="status">
-            {{ approved: 'Approved', declined: 'Declined', expired: 'No longer waiting for approval' }[approval.state]}
-          </p>
-        )}
-      </div>
-    );
-  };
-
+  // One memoized body per reply: agent events rewrite one message, and the rest of the transcript stays as it is.
   const renderMessage = (msg) => {
     if (msg.sender === 'user') {
       return (
@@ -1290,21 +1356,19 @@ export default function ChatDrawer({
         </div>
       );
     }
-
-    const isWorking = msg.status === 'working';
     return (
-      <article key={msg.id} className={`msg msg-assistant ${msg.status === 'failed' || msg.failed ? 'msg-failed' : ''} ${isWorking ? 'msg-working' : ''}`}>
-        {msg.kind === 'run' && <RunPanel run={msg.run} onOpenTab={onSelectTab} animation={swarmAnimation} />}
-        {msg.helpers?.length > 0 && <RunPanel run={helperRun(msg.helpers)} onOpenTab={onSelectTab} animation={swarmAnimation} />}
-        {isWorking ? renderSingleAgentWorking(msg) : renderStepsToggle(msg)}
-        {(msg.text || msg.content) && (
-          <div className="msg-body">
-            <MarkdownRenderer content={msg.text || msg.content} animate={msg.id === latestAssistantId && !msg.restored} />
-          </div>
-        )}
-        {renderApproval(msg)}
-        {!isWorking && (msg.text || msg.content) && renderFooter(msg)}
-      </article>
+      <MessageBody
+        key={msg.id}
+        msg={msg}
+        isLatest={msg.id === latestAssistantId}
+        swarmAnimation={swarmAnimation}
+        stepsOpen={Boolean(expandedActivity[msg.id])}
+        copied={copiedId === msg.id}
+        onOpenTab={onSelectTab}
+        onToggleSteps={toggleSteps}
+        onCopy={handleCopy}
+        onApproval={respondToApproval}
+      />
     );
   };
 

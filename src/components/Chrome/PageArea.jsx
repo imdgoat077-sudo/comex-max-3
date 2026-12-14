@@ -34,6 +34,15 @@ function ErrorPage({ tab, onRetry }) {
   );
 }
 
+// An identical box needs no second native write: the main process already placed the view there.
+const sameBounds = (a, b) =>
+  Boolean(a) &&
+  a.x === b.x &&
+  a.y === b.y &&
+  a.width === b.width &&
+  a.height === b.height &&
+  a.isHidden === b.isHidden;
+
 /**
  * The page area. Real pages are native views placed over this box by the main process; this component tells it where
  * the box is (CLAUDE.md §3.1: measured from .browser-body-layout plus the title-bar offset, never from innerHeight).
@@ -42,31 +51,46 @@ function ErrorPage({ tab, onRetry }) {
 export default function PageArea({ tab, isChatOpen, covered = false, command, onOpenChat, onSubmitLandingPrompt }) {
   const isElectron = typeof window !== 'undefined' && window.nexusNative?.isElectron;
   const ref = useRef(null);
+  const lastBoundsRef = useRef(null);
   const ownPage = !tab || isInternalUrl(tab.url) || Boolean(tab.error);
 
   useEffect(() => {
     if (!isElectron) return undefined;
-    const send = () => {
+    // Measured at most once per animation frame: a drawer drag or a window resize fires ResizeObserver many times, and
+    // every send is a native bounds write plus a view sync in the main process. The geometry math is unchanged.
+    let frame = 0;
+    const measureAndSend = () => {
+      frame = 0;
       const body = document.querySelector('.browser-body-layout');
       const drawer = document.querySelector('.chat-drawer');
       if (!body) return;
       const rect = body.getBoundingClientRect();
       const drawerWidth = isChatOpen && drawer ? Math.round(drawer.getBoundingClientRect().width) : 0;
-      window.nexusNative.browser.setBounds({
+      const next = {
         x: 0,
         y: Math.round(rect.top + MACOS_TITLEBAR_OFFSET),
         width: Math.max(0, Math.round(rect.width - drawerWidth)),
         height: Math.max(0, Math.min(Math.round(rect.height), window.innerHeight - Math.round(rect.top))),
         isHidden: ownPage || covered, // a dialog over the page area: pages draw above the interface, so hide it
-      });
+      };
+      const prev = lastBoundsRef.current;
+      if (sameBounds(prev, next)) return; // same box: nothing for the main process to do
+      lastBoundsRef.current = next;
+      window.nexusNative.browser.setBounds(next);
     };
-    const raf = requestAnimationFrame(send);
+    // A resize that arrives before the queued frame runs replaces it, so one frame sends one box.
+    const send = () => {
+      if (frame) cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(measureAndSend);
+    };
+    lastBoundsRef.current = null; // the main process may have lost the last box (tab switch, remount): always send once
+    send();
     const ro = new ResizeObserver(send);
     if (ref.current) ro.observe(ref.current);
     const body = document.querySelector('.browser-body-layout');
     if (body) ro.observe(body);
     window.addEventListener('resize', send);
-    return () => { cancelAnimationFrame(raf); ro.disconnect(); window.removeEventListener('resize', send); };
+    return () => { cancelAnimationFrame(frame); ro.disconnect(); window.removeEventListener('resize', send); };
   }, [isElectron, tab?.id, ownPage, covered, isChatOpen]);
 
   let content = null;

@@ -123,8 +123,41 @@ def _format(results: List[Dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def _norm_content_sig(text: str) -> str:
+    return " ".join(re.findall(r"[a-z0-9]+", (text or "").lower()))
+
+
+def _is_duplicate_excerpt(
+    excerpt: str,
+    seen_sigs: Set[str],
+    seen_term_sets: List[Set[str]],
+    exclude_term_sets: Sequence[Set[str]],
+) -> bool:
+    sig = _norm_content_sig(excerpt)
+    if not sig:
+        return True
+    short_sig = sig[:220]
+    if short_sig in seen_sigs:
+        return True
+    ex_terms = set(_terms(excerpt))
+    if not ex_terms:
+        seen_sigs.add(short_sig)
+        return False
+    for ref_terms in list(exclude_term_sets) + seen_term_sets:
+        if not ref_terms:
+            continue
+        inter = len(ex_terms & ref_terms)
+        # Drop if >= 75% of recalled terms (and >= 4 words) are already present in prior/shown context
+        if inter >= 4 and inter / max(1, min(len(ex_terms), len(ref_terms))) >= 0.75:
+            return True
+    seen_sigs.add(short_sig)
+    seen_term_sets.append(ex_terms)
+    return False
+
+
 def recall(store: Any, task: str, site: str = "", history: Optional[Sequence[Dict[str, Any]]] = None,
-           exclude_provenance: Optional[str] = None, limit: int = RECALL_LIMIT) -> Dict[str, Any]:
+           exclude_provenance: Optional[str] = None, limit: int = RECALL_LIMIT,
+           exclude_texts: Optional[Sequence[str]] = None) -> Dict[str, Any]:
     """
     Memory worth putting in front of the model for this task. Returns {text, results, query, triggered, ms}; text is
     empty when nothing relevant was found. Raises nothing: a memory failure must never stop a run.
@@ -165,8 +198,14 @@ def recall(store: Any, task: str, site: str = "", history: Optional[Sequence[Dic
             scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
             keep = [r for _, _, r in scored]
         seen, unique = set(), []
+        seen_sigs: Set[str] = set()
+        seen_term_sets: List[Set[str]] = []
+        exclude_term_sets = [set(_terms(t)) for t in (exclude_texts or ()) if t]
         for r in keep:
             if r.get("source_id") in seen:
+                continue
+            excerpt = str(r.get("content_excerpt") or "")
+            if _is_duplicate_excerpt(excerpt, seen_sigs, seen_term_sets, exclude_term_sets):
                 continue
             seen.add(r.get("source_id"))
             unique.append(r)

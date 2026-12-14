@@ -38,6 +38,23 @@ One loop, not three phases:
 "verify" is not a third call. If a step takes three tool calls where one can take two, you have paid
 an extra 4–10 s for nothing.
 
+## What a snapshot gives you, and in how few bytes
+
+```
+{ ok, url, generation, node_count, truncated, spilled_to?,
+  refs[] { ref, role, name, href?, selector?, context? },
+  page_text }
+```
+
+- **`refs` is the addressing channel; `page_text` is the reading channel.** There is deliberately no
+  second copy of the tree in the response — do not go looking for one.
+- **`context` is the container hint, and it is how you tell identical elements apart.** It appears
+  only when two refs would otherwise be indistinguishable, e.g.
+  `e1 button "Add to cart" (in listitem "Product 1")`. When it is absent, the label really is unique:
+  address by `ref`, or by `role`+`name`, and do **not** fall back to guessing `nth`.
+- `truncated: true` means the list was cut short and `spilled_to` holds the full tree on disk. Prefer
+  a narrower `scope`/`depth` over reading the spill.
+
 ## Tool choice: composite `run` first, granular tools as fallback
 
 - **Reach for `run` first.** One `run` script composes the whole loop — navigate, snapshot, act, read

@@ -1,9 +1,8 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import TabStrip from './components/Chrome/TabStrip';
 import Toolbar from './components/Chrome/Toolbar';
 import PageArea from './components/Chrome/PageArea';
 import { BookmarkBar, ClosedToast, NoticeBar } from './components/Chrome/ChromeBars';
-import ChatDrawer, { DRAWER_WIDTH } from './components/Chat/ChatDrawer';
 import ShortcutsModal from './components/Modals/ShortcutsModal';
 import { classifyIntent } from './agents/IntentClassifier';
 import { useBrowser, useUiCommands } from './shell/useBrowser';
@@ -12,7 +11,28 @@ import { toNavigableUrl } from './shell/omnibox';
 import './App.css';
 import './components/Chrome/Chrome.css';
 
+// The drawer pulls in gsap and the markdown renderer, which the browser chrome does not need: load it on its own,
+// the first time it is opened, and keep it mounted after that so a chat survives closing the drawer.
+const ChatDrawer = lazy(() => import('./components/Chat/ChatDrawer'));
+
+// Must match ChatDrawer's default width (src/components/Chat/ChatDrawer.jsx). Defined here so reading it does not
+// eagerly pull in the drawer's module.
+const DRAWER_WIDTH = 440;
+
 const popupBridge = () => window.nexusNative?.browser?.popup;
+
+// The drawer listens for this once it has loaded; until then nothing consumes the event, so knock again for a moment.
+// A run therefore starts on the same tick as the prompt, whether the drawer was already open or is still loading.
+function dispatchLandingPrompt(detail) {
+  const deadline = Date.now() + 10000;
+  const send = () => {
+    if (detail.handled) return;
+    window.dispatchEvent(new CustomEvent('comex-landing-prompt', { detail }));
+    if (detail.handled || Date.now() > deadline) return;
+    setTimeout(send, 50);
+  };
+  send();
+}
 
 function elapsedText(since) {
   if (!since) return '';
@@ -110,26 +130,64 @@ export default function App() {
   }, []);
   const hideCard = useCallback(() => popupBridge()?.hide(), []);
 
-  // Launchpad prompt: multi-agent goes to the chat; a single-agent task that names a site opens it first.
-  const handleLandingPrompt = async (prompt, mode = 'single') => {
+  // Launchpad prompt: the drawer and the run start at once; the intent classifier only pre-navigates, so it runs
+  // beside the run and is dropped if it is slow (it has its own timeout).
+  const handleLandingPrompt = useCallback((prompt, mode = 'single') => {
     setIsChatOpen(true);
     if (mode === 'multi') {
-      window.dispatchEvent(new CustomEvent('comex-landing-prompt', { detail: { prompt, mode } }));
+      dispatchLandingPrompt({ prompt, mode });
       return;
     }
-    let intent;
-    try {
-      const result = await classifyIntent(prompt);
-      intent = result?.intent;
-      if (intent === 'visible_browser_task' && result.confidence >= 0.6 && result.target) {
-        const url = toNavigableUrl(result.target);
-        if (url) await command({ type: 'navigate', url });
-      }
-    } catch (err) {
-      console.error('Intent classification failed:', err);
+    dispatchLandingPrompt({ prompt, mode, intent: null });
+    classifyIntent(prompt)
+      .then((result) => {
+        if (!result?.target || result.timedOut) return;
+        if (result.intent === 'visible_browser_task' && result.confidence >= 0.6) {
+          const url = toNavigableUrl(result.target);
+          if (url) command({ type: 'navigate', url });
+        }
+      })
+      .catch(() => { /* the run is already under way */ });
+  }, [command]);
+
+  const selectTab = useCallback((tabId) => command({ type: 'activate', tabId }), [command]);
+  const openLink = useCallback((url, groupId) => {
+    if (/^https?:\/\//i.test(url || '')) command({ type: 'new-tab', url, groupId });
+  }, [command]);
+  const closeTabs = useCallback((ids, focusId) => command({ type: 'close-tabs', tabIds: ids || [], focusId: focusId || null }), [command]);
+  const openChat = useCallback(() => setIsChatOpen(true), []);
+  const closeChat = useCallback(() => setIsChatOpen(false), []);
+  const setGroupTitle = useCallback((groupId, title) => setGroupTitles((prev) => (prev[groupId] === title ? prev : { ...prev, [groupId]: title })), []);
+  const setGroupRunActivity = useCallback((groupId, activity) => setGroupActivity((prev) => ({ ...prev, [groupId]: activity })), []);
+
+  // The chat is a separate chunk: the chunk is warmed once the window is idle, and the drawer is then mounted (it
+  // renders nothing while closed) so a saved conversation's tab-strip title and history are restored without the
+  // user having to open it. Keeping it mounted afterwards lets its state survive closing the drawer.
+  const [chatMounted, setChatMounted] = useState(false);
+  useEffect(() => {
+    if (isChatOpen) setChatMounted(true);
+  }, [isChatOpen]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const load = () => {
+      import('./components/Chat/ChatDrawer')
+        .then(() => { if (!cancelled) setChatMounted(true); })
+        .catch(() => { /* opened later, if at all */ });
+    };
+    if (typeof requestIdleCallback === 'function') {
+      const id = requestIdleCallback(load, { timeout: 3000 });
+      return () => { cancelled = true; cancelIdleCallback(id); };
     }
-    requestAnimationFrame(() => window.dispatchEvent(new CustomEvent('comex-landing-prompt', { detail: { prompt, intent, mode } })));
-  };
+    const id = setTimeout(load, 1500);
+    return () => { cancelled = true; clearTimeout(id); };
+  }, []);
+
+  // Decorative work on the Launchpad (the dot field) stops while an agent is working; it cannot be paused through
+  // PageArea, which owns it, so it listens for this event instead.
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent('comex-agent-run', { detail: { running: activeGroupState === 'working' } }));
+  }, [activeGroupState]);
 
   if (!session) return <div className="nexus-app-container" />;
 
@@ -172,22 +230,26 @@ export default function App() {
           isChatOpen={isChatOpen}
           covered={isShortcutsOpen}
           command={command}
-          onOpenChat={() => setIsChatOpen(true)}
+          onOpenChat={openChat}
           onSubmitLandingPrompt={handleLandingPrompt}
         />
-        <ChatDrawer
-          isOpen={isChatOpen}
-          onClose={() => setIsChatOpen(false)}
-          activeTab={activeTab}
-          tabs={tabs}
-          onSelectTab={(tabId) => command({ type: 'activate', tabId })}
-          onOpenLink={(url, groupId) => { if (/^https?:\/\//i.test(url || '')) command({ type: 'new-tab', url, groupId }); }}
-          onCloseTabs={(ids, focusId) => command({ type: 'close-tabs', tabIds: ids || [], focusId: focusId || null })}
-          onGroupTitle={(groupId, title) => setGroupTitles((prev) => (prev[groupId] === title ? prev : { ...prev, [groupId]: title }))}
-          onGroupActivity={(groupId, activity) => setGroupActivity((prev) => ({ ...prev, [groupId]: activity }))}
-          width={drawerWidth}
-          onWidthChange={setDrawerWidth}
-        />
+        {chatMounted && (
+          <Suspense fallback={null}>
+            <ChatDrawer
+              isOpen={isChatOpen}
+              onClose={closeChat}
+              activeTab={activeTab}
+              tabs={tabs}
+              onSelectTab={selectTab}
+              onOpenLink={openLink}
+              onCloseTabs={closeTabs}
+              onGroupTitle={setGroupTitle}
+              onGroupActivity={setGroupRunActivity}
+              width={drawerWidth}
+              onWidthChange={setDrawerWidth}
+            />
+          </Suspense>
+        )}
       </div>
 
       <ShortcutsModal isOpen={isShortcutsOpen} onClose={() => setIsShortcutsOpen(false)} />

@@ -1,0 +1,8 @@
+<!doctype html>
+<meta charset="utf-8"><title>checkbox_select</title>
+<!-- TESTS: .checked / .selectedIndex change with zero mutations (no JS on this page).
+     EXPECT: toggle #sub or pick a #size option -> ok via change listener / property delta.
+     CONTROL: #noop -> no_effect. -->
+<label><input id="sub" type="checkbox"> Subscribe</label>
+<label>Size <select id="size"><option>S</option><option>M</option><option>L</option></select></label>
+<button id="noop" type="button">Do nothing</button>

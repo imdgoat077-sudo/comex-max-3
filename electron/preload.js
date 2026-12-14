@@ -41,6 +41,9 @@ contextBridge.exposeInMainWorld('nexusNative', {
     animate: (data) => ipcRenderer.send('cursor-animate', data),
     reset: () => ipcRenderer.send('cursor-reset'),
   },
+  downloads: {
+    recent: (limit = 5) => ipcRenderer.invoke('downloads-get-recent', limit),
+  },
   agent: {
     run: (payload) => ipcRenderer.invoke('agent-run', payload),
     stop: (taskId) => ipcRenderer.invoke('agent-stop', taskId),

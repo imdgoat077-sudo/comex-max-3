@@ -5,6 +5,16 @@
 
 ---
 
+## 0. Agent Rules (read first)
+
+**"Reverse engineer" means REA — only REA.** When the user says "reverse engineer" (or RE, or asks how a shipped
+app/DMG/binary/extension/APK/site/firmware works), use the **REA MCP server** (server `rea`, tools `tools.rea.*`,
+207 tools). Do not substitute ad-hoc `strings`/`otool`/prettifying as the method. If `tools.rea` is missing, verify
+REA first: `npm install --global rea-agents` → `rea mcp add --agent opencode` → `rea mcp doctor`. Registration lives in
+`~/.config/opencode/opencode.jsonc`. Full rule: `~/.config/opencode/AGENTS.md`.
+
+---
+
 ## 1. Project Overview & System Topology
 
 **Comex** is an AI-augmented desktop browser that combines:

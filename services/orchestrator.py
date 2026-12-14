@@ -221,8 +221,10 @@ def validate_dependency_graph(tasks: Dict[str, OrchestratorTask]) -> None:
             _dfs(tid, [])
 
 
-STRAGGLER_GRACE_FACTOR = float(os.getenv("COMEX_STRAGGLER_GRACE_FACTOR", "2.0"))
-STRAGGLER_MIN_GRACE_S = float(os.getenv("COMEX_STRAGGLER_MIN_GRACE_S", "120"))
+STRAGGLER_GRACE_FACTOR = float(os.getenv("COMEX_STRAGGLER_GRACE_FACTOR", "1.25"))
+STRAGGLER_MIN_GRACE_S = float(os.getenv("COMEX_STRAGGLER_MIN_GRACE_S", "4"))
+STRAGGLER_MAX_GRACE_S = float(os.getenv("COMEX_STRAGGLER_MAX_GRACE_S", "10"))
+STRAGGLER_EARLY_CONVERGENCE_COUNT = int(os.getenv("COMEX_STRAGGLER_EARLY_CONVERGENCE_COUNT", "2"))
 
 
 def _safe_id(raw: str) -> str:
@@ -256,9 +258,12 @@ How to split:
   e.g. survey/review papers, foundational systems or methods, benchmarks and evaluations, recent preprints, or
   a specific sub-topic. For shopping, one store or one product each. Each package may use several sources.
 - No two packages may search for the same thing. If facets would overlap, merge them.
-- Use as few packages as the request needs (1 to {max_tasks}). If the request is simple or not genuinely
-  separable, return exactly 1 package. But for research that is broad or asks for depth ("deep research",
-  "read every", "all", "thorough", a whole field or topic), use all {max_tasks} packages, one per major facet.
+- Use as few packages as the request needs (1 to {max_tasks}). For stateless multi-source reading, extraction,
+  or comparison across public docs/pages/APIs, return exactly 1 single-agent package (single-agent
+  run_browser_harness fast_fetch / run_parallel_tabs handles multi-source reads in one turn without
+  subagent startup cost). Only split into multiple subagent packages when the request requires
+  genuinely interactive multi-site workflows (forms, logins, checkout, independent interactive sessions)
+  or broad exploratory depth ("deep research", "read every", "thorough", a whole field).
 - Never list individual items (papers, products) for an agent to look up one by one, unless the user named
   them. Agents discover items through searches and result lists.
 - A budget stated loosely or as one limit ("limit 1k to 1.5k", "under 2000", "around 500") is a CEILING: write
@@ -453,13 +458,13 @@ def decompose_request_into_tasks(user_request: str) -> List[OrchestratorTask]:
     return _single_task_fallback(user_request)
 
 
-WORKER_REPLY_FORMAT = """Write your final reply in exactly this structure (it is the ONLY thing the orchestrator receives):
+WORKER_REPLY_FORMAT = """Return a compact <=200-token artifact (this is the ONLY thing the orchestrator receives; omit filler prose):
 ### Findings
-- [Title or name](link) | key facts you were asked to collect | evidence: what the page states that supports it | relevance: why it answers your objective | read: "full page" (you opened and read its own page) or "listing only" (only a search result, snippet or abstract)
+- [Title](url) | key fact(s) & exact price/date/rating | evidence: short quote/metric | read: "full page" or "listing only"
 ### Coverage
-- what you searched (sites and queries) and roughly how many results you reviewed
+- sites & queries checked (1 line)
 ### Limitations
-- anything you could not check or finish, blocked sites, or uncertain facts (write "none" if none)"""
+- blockers/gaps or "none" """
 
 
 _DEPTH_RE = re.compile(
@@ -540,6 +545,9 @@ def build_worker_brief(user_request: str, task: OrchestratorTask, all_tasks: Lis
         "- If a page shows a CAPTCHA, an \"unusual traffic\" notice or an HTTP 429/403, do not retry it: switch to another "
         "search engine (https://duckduckgo.com/html/?q=<query>) or the site's own search URL, and name the block in "
         "Limitations.",
+        "- Prefer direct search/result URLs with query parameters over multi-step homepage datepickers or forms when possible. "
+        "If a dynamic SPA search hangs (stuck loading/header only) or a login modal blocks the form after 2 attempts, stop "
+        "fighting that form and pivot immediately to a listing/schedule URL or DuckDuckGo search.",
         ("- You have a generous budget of browser actions and time. Take the steps you need and finish when every "
          "fact you were asked for was read from a page; quality and relevance matter more than count." if deep else
          "- You have a generous budget of browser actions and time, but this is a quick lookup: finish as soon as you "
@@ -859,33 +867,49 @@ class MultiAgentOrchestrator:
 
         async def _straggler_policy() -> None:
             """
-            The run waits for its slowest worker, so once all but one have finished the last one gets a bounded grace
-            period (a share of how long the others took) and is then asked to wrap up with what it has. Partial findings
-            are kept and marked as such by the worker; a deliberate trade of a little depth for a lot of waiting.
+            The run waits for its slowest worker, so once enough workers finish (>= STRAGGLER_EARLY_CONVERGENCE_COUNT,
+            or all but one completed worker), remaining stragglers get a bounded grace period and are asked to wrap up
+            with partial findings kept intact.
             """
             if len(run.tasks) < 2:
                 return
             while True:
-                await asyncio.sleep(0.25)
+                await asyncio.sleep(0.2)
                 done = [t for t in run.tasks.values() if task_completion_events[t.id].is_set()]
                 pending = [t for t in run.tasks.values() if not task_completion_events[t.id].is_set()]
                 if not pending:
                     return
-                if len(pending) == 1 and len(done) >= 1:
-                    # only workers that finished their part set the pace: one stopped early (its tab was closed) or
-                    # failed fast must not cut the last worker short
-                    durations = [(t.end_time_mono - t.start_time_mono) for t in done
-                                 if t.status == TaskStatus.COMPLETED and t.end_time_mono and t.start_time_mono]
-                    if not durations:
-                        continue
+                durations = [
+                    (t.end_time_mono - t.start_time_mono)
+                    for t in done
+                    if t.status == TaskStatus.COMPLETED and t.end_time_mono and t.start_time_mono
+                ]
+                if not durations:
+                    continue
+                ready_for_convergence = (
+                    (len(pending) == 1 and len(done) >= 1)
+                    or len(durations) >= max(2, STRAGGLER_EARLY_CONVERGENCE_COUNT)
+                )
+                if ready_for_convergence:
                     grace = max(STRAGGLER_MIN_GRACE_S, STRAGGLER_GRACE_FACTOR * statistics.median(durations))
-                    last_done = max(t.end_time_mono for t in done if t.end_time_mono)
-                    wait = last_done + grace - time.monotonic()
-                    if wait > 0:
-                        await asyncio.sleep(wait)
-                    if not task_completion_events[pending[0].id].is_set():
-                        logger.info("Straggler policy: asking '%s' to wrap up after %.1fs grace", pending[0].id, grace)
-                        soft_stops[pending[0].id].set()
+                    if STRAGGLER_MIN_GRACE_S >= 1.0:
+                        grace = min(STRAGGLER_MAX_GRACE_S, grace)
+                    last_done = max(
+                        t.end_time_mono for t in done
+                        if t.status == TaskStatus.COMPLETED and t.end_time_mono
+                    )
+                    deadline = last_done + grace
+                    while time.monotonic() < deadline:
+                        pending = [t for t in run.tasks.values() if not task_completion_events[t.id].is_set()]
+                        if not pending:
+                            return
+                        await asyncio.sleep(min(0.2, max(0.01, deadline - time.monotonic())))
+                    pending = [t for t in run.tasks.values() if not task_completion_events[t.id].is_set()]
+                    if not pending:
+                        return
+                    for p in pending:
+                        logger.info("Straggler policy: asking '%s' to wrap up after %.1fs grace", p.id, grace)
+                        soft_stops[p.id].set()
                     return
 
         async def _worker_wrapper(task: OrchestratorTask):

@@ -4,6 +4,11 @@ import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { TabManager, LAUNCHPAD, GROUP_COLORS, ID_PATTERN } from './tab_manager.js';
 import { ASKABLE, Bookmarks, History, JsonFile, PermissionDecisions, originOf } from './stores.js';
+import { parseMaxOffscreenViews, selectOffscreenWorkerIds } from './offscreen_pool.js';
+import { createDownloadTracker, startDownloadsHttpServer } from './downloads.js';
+
+const downloadTracker = createDownloadTracker(15);
+let downloadsServerHandle = null;
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -103,7 +108,16 @@ let history, bookmarks, permissions;
 const views = new Map(); // tabId -> WebContentsView
 let currentBounds = { x: 0, y: 0, width: 0, height: 0, isHidden: true };
 let attachedTabId = null;
+const attachedOffscreenIds = new Set();
+const offscreenRecentOrder = [];
 let adoptingView = null; // a popup's own page, adopted as the next created tab (keeps window.opener)
+
+function touchOffscreenOrder(tabId) {
+  if (!tabId) return;
+  const idx = offscreenRecentOrder.indexOf(tabId);
+  if (idx >= 0) offscreenRecentOrder.splice(idx, 1);
+  offscreenRecentOrder.push(tabId);
+}
 const closingGroups = new Set();
 const closingTabs = new Set();
 
@@ -141,17 +155,37 @@ function onManagerEvent(e) {
   }
 }
 
-// Changes arrive in bursts (a group closing emits several events); the view and the interface update once per burst.
-let syncScheduled = false;
+// Changes arrive in bursts (a group closing or a navigation emits five to seven events), and every flush re-renders the
+// whole interface. So the flush is throttled to one per 16 ms frame, leading + trailing: the first event of a burst is
+// flushed on the next tick, events inside the window are merged into the flush that is already coming, and the last
+// event always gets its own flush — the newest state is never dropped.
+const SYNC_FRAME_MS = 16;
 let activationChanged = false;
+let syncLeading = false; // a leading flush is already queued on the next tick
+let syncTimer = null; // a trailing flush is waiting out the rest of the frame
+let lastSyncAt = 0;
+
 function scheduleSync() {
-  if (syncScheduled) return;
-  syncScheduled = true;
-  setImmediate(() => {
-    syncScheduled = false;
-    syncActiveView();
-    pushState();
-  });
+  if (syncLeading || syncTimer) return; // merged: the queued flush reads the state as it is when it runs
+  const sinceLast = Date.now() - lastSyncAt;
+  if (sinceLast >= SYNC_FRAME_MS) {
+    syncLeading = true;
+    setImmediate(() => {
+      syncLeading = false;
+      flushSync();
+    });
+    return;
+  }
+  syncTimer = setTimeout(() => {
+    syncTimer = null;
+    flushSync();
+  }, SYNC_FRAME_MS - sinceLast);
+}
+
+function flushSync() {
+  lastSyncAt = Date.now();
+  syncActiveView();
+  pushState();
 }
 
 function pushState() {
@@ -222,6 +256,9 @@ function destroyView(tabId) {
   const view = views.get(tabId);
   views.delete(tabId);
   agentOverlays.delete(tabId);
+  attachedOffscreenIds.delete(tabId);
+  const recentIdx = offscreenRecentOrder.indexOf(tabId);
+  if (recentIdx >= 0) offscreenRecentOrder.splice(recentIdx, 1);
   if (attachedTabId === tabId) attachedTabId = null;
   if (!view) return;
   detachView(view);
@@ -270,6 +307,12 @@ function loadTabUrl(view, url) {
 }
 
 const sameBounds = (a, b) => a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+// A one-pixel gap between a cover view and the page under it is invisible; re-setting native bounds for it is not free.
+const movedMoreThan = (a, b, tolerance) =>
+  Math.abs(a.x - b.x) > tolerance ||
+  Math.abs(a.y - b.y) > tolerance ||
+  Math.abs(a.width - b.width) > tolerance ||
+  Math.abs(a.height - b.height) > tolerance;
 
 /**
  * Show the active tab's page in the frame the interface reported, or nothing (Launchpad, error page, no frame yet).
@@ -280,23 +323,13 @@ function syncActiveView() {
   const tab = manager.tab(manager.activeTabId);
   const showable = Boolean(tab) && !currentBounds.isHidden && !isInternalUrl(tab.url) && !tab.error;
   const view = showable ? ensureView(tab.id) : null;
+  const activeId = view ? tab.id : null;
   const tabChanged = activationChanged;
   activationChanged = false;
+  if (activeId) touchOffscreenOrder(activeId);
 
-  if (attachedTabId && (!view || attachedTabId !== tab.id)) {
-    const old = views.get(attachedTabId);
-    if (old) {
-      detachView(old);
-      old.setVisible(false);
-    }
-    attachedTabId = null;
-  }
-  if (!view) {
-    resetVisualCursor();
-    updateAgentShield();
-    raisePopupLayer();
-    return;
-  }
+  const uiWasFocused = mainWindow.webContents.isFocused();
+  const activeViewWasFocused = !gone(view) && view.webContents.isFocused();
 
   const winBounds = mainWindow.getContentBounds();
   const isFullScreen = mainWindow.isFullScreen();
@@ -311,14 +344,91 @@ function syncActiveView() {
     height: Math.min(Math.round(currentBounds.height > 0 ? currentBounds.height : maxHeight), maxHeight),
   };
 
-  if (attachedTabId !== tab.id) {
+  const desiredOffscreen = selectOffscreenWorkerIds({
+    activeTabId: activeId,
+    tabOrder: manager.order,
+    recentOrder: offscreenRecentOrder,
+    isEligible: (id) => {
+      const t = manager.tab(id);
+      const ov = views.get(id);
+      return Boolean(t && !t.error && !isInternalUrl(t.url) && !gone(ov) && (t.kind === 'agent' || agentOverlays.has(id)));
+    },
+    isWorking: (id) => agentOverlays.get(id)?.status === 'working',
+    limit: parseMaxOffscreenViews(),
+  });
+  const desiredOffSet = new Set(desiredOffscreen);
+
+  if (attachedTabId && attachedTabId !== activeId && !desiredOffSet.has(attachedTabId)) {
+    const old = views.get(attachedTabId);
+    if (old) {
+      detachView(old);
+      old.setVisible(false);
+      if (!gone(old)) old.webContents.setBackgroundThrottling(true);
+    }
+    attachedTabId = null;
+  } else if (attachedTabId && attachedTabId !== activeId && desiredOffSet.has(attachedTabId)) {
+    attachedTabId = null;
+  }
+
+  for (const prevId of [...attachedOffscreenIds]) {
+    if (prevId === activeId || desiredOffSet.has(prevId)) continue;
+    const oldOff = views.get(prevId);
+    if (oldOff) {
+      detachView(oldOff);
+      oldOff.setVisible(false);
+      if (!gone(oldOff)) oldOff.webContents.setBackgroundThrottling(true);
+    }
+    attachedOffscreenIds.delete(prevId);
+  }
+
+  // Stack live background worker views directly behind the active tab (same bounds, never peeking out) so macOS/Chromium
+  // keeps their compositor & rAF active; when no active page is shown (Launchpad/error), park them at x=-10000.
+  const workerBounds = view
+    ? finalBounds
+    : {
+        x: -10000,
+        y: 0,
+        width: finalBounds.width > 0 ? finalBounds.width : 1000,
+        height: finalBounds.height > 0 ? finalBounds.height : 700,
+      };
+  for (const offId of desiredOffscreen) {
+    const ov = views.get(offId);
+    if (gone(ov)) continue;
+    const kids = mainWindow.contentView.children;
+    if (!kids.includes(ov)) mainWindow.contentView.addChildView(ov, 0);
+    ov.webContents.setBackgroundThrottling(false);
+    if (!sameBounds(ov.getBounds(), workerBounds)) ov.setBounds(workerBounds);
+    ov.setVisible(true);
+    attachedOffscreenIds.add(offId);
+  }
+
+  if (!view) {
+    resetVisualCursor();
+    updateAgentShield();
+    raisePopupLayer();
+    return;
+  }
+
+  attachedOffscreenIds.delete(tab.id);
+  const kidsAfter = mainWindow.contentView.children;
+  const viewIdx = kidsAfter.indexOf(view);
+  const offAboveActive = desiredOffscreen.some((offId) => {
+    const ov = views.get(offId);
+    return ov && kidsAfter.indexOf(ov) > viewIdx;
+  });
+  if (attachedTabId !== tab.id || viewIdx < 0 || offAboveActive) {
     mainWindow.contentView.addChildView(view);
-    view.setVisible(true);
-    attachedTabId = tab.id;
-    if (tabChanged && !mainWindow.webContents.isFocused()) view.webContents.focus();
+  }
+  view.webContents.setBackgroundThrottling(false);
+  view.setVisible(true);
+  attachedTabId = tab.id;
+  if (uiWasFocused && !mainWindow.webContents.isFocused()) {
+    mainWindow.webContents.focus();
+  } else if ((activeViewWasFocused || (tabChanged && !uiWasFocused)) && !view.webContents.isFocused()) {
+    view.webContents.focus();
   }
   if (!sameBounds(view.getBounds(), finalBounds)) view.setBounds(finalBounds);
-  if (DEBUG_SYNC) console.log('[SYNC]', tab.id, JSON.stringify(finalBounds));
+  if (DEBUG_SYNC) console.log('[SYNC]', tab.id, JSON.stringify(finalBounds), 'offscreen:', desiredOffscreen.length);
   updateAgentShield();
   raisePopupLayer();
 }
@@ -844,6 +954,8 @@ function createWindow() {
       if (manager.tab(id)) manager.updateTab(id, { discarded: id !== manager.activeTabId });
     }
     attachedTabId = null;
+    attachedOffscreenIds.clear();
+    offscreenRecentOrder.length = 0;
     agentShield = null;
     popupLayer = null;
     mainWindow = null;
@@ -977,6 +1089,12 @@ app.on('web-contents-created', (_event, contents) => {
 app.whenReady().then(() => {
   initState();
   installPermissionHandlers();
+  downloadTracker.attachSession(session.defaultSession);
+  startDownloadsHttpServer(downloadTracker)
+    .then((handle) => {
+      downloadsServerHandle = handle;
+    })
+    .catch(() => {});
   buildAppMenu();
   createWindow();
 
@@ -988,6 +1106,10 @@ app.whenReady().then(() => {
 });
 
 app.on('before-quit', () => {
+  if (downloadsServerHandle) {
+    downloadsServerHandle.close().catch(() => {});
+    downloadsServerHandle = null;
+  }
   if (!manager) return;
   sessionFile.write(manager.serialize());
   sessionFile.flush();
@@ -1046,6 +1168,12 @@ function ensureAgentShield() {
   agentShield.webContents.on('before-input-event', (event, input) => handleShortcutInput(event, input));
   agentShieldReady = false;
   agentShieldAttached = false;
+  shieldPushAt = 0;
+  shieldPushedPayload = null;
+  if (shieldPushTimer) {
+    clearTimeout(shieldPushTimer);
+    shieldPushTimer = null;
+  }
   agentShield.webContents
     .loadFile(path.join(__dirname, 'agent_shield.html'))
     .then(() => { agentShieldReady = true; pushAgentShieldState(true); })
@@ -1053,11 +1181,37 @@ function ensureAgentShield() {
   return agentShield;
 }
 
+// The shield page only needs to hear about a new status or step, and those can arrive with a bounds write in the same
+// instant. Its JS is therefore throttled to one call per 100 ms (leading + trailing): the first change paints at once,
+// changes inside the window are merged, and the last one is always delivered, so the pill never shows stale text.
+const SHIELD_PUSH_MS = 100;
+let shieldPushAt = 0;
+let shieldPushTimer = null;
+let shieldPushedPayload = null;
+
 function pushAgentShieldState(fresh = false) {
   if (gone(agentShield) || !agentShieldReady) return;
   const state = agentOverlays.get(manager.activeTabId);
   if (!state) return;
+  const wait = SHIELD_PUSH_MS - (Date.now() - shieldPushAt);
+  if (!fresh && wait > 0) {
+    if (!shieldPushTimer) {
+      shieldPushTimer = setTimeout(() => {
+        shieldPushTimer = null;
+        pushAgentShieldState(); // trailing: sends whatever the state is by then
+      }, wait);
+    }
+    return;
+  }
+  if (shieldPushTimer) {
+    clearTimeout(shieldPushTimer); // this call already carries the newest state
+    shieldPushTimer = null;
+  }
   const payload = JSON.stringify({ status: state.status, step: state.step || '' });
+  // A repeated identical state (the 400 ms bounds check can ask again) is not worth another injection.
+  if (!fresh && payload === shieldPushedPayload) return;
+  shieldPushAt = Date.now();
+  shieldPushedPayload = payload;
   agentShield.webContents.executeJavaScript(`window.__shield(${payload}, ${fresh ? 'true' : 'false'})`, true)
     .catch(() => { /* shield page is reloading */ });
 }
@@ -1083,7 +1237,8 @@ function updateAgentShield() {
   }
   const shield = ensureAgentShield();
   const wasAttached = agentShieldAttached;
-  if (!sameBounds(shield.getBounds(), view.getBounds())) shield.setBounds(view.getBounds());
+  const viewBounds = view.getBounds();
+  if (movedMoreThan(shield.getBounds(), viewBounds, 1)) shield.setBounds(viewBounds);
   const kids = mainWindow.contentView.children;
   if (!wasAttached || kids.indexOf(shield) < kids.indexOf(view)) mainWindow.contentView.addChildView(shield); // keeps it above the tab view
   agentShieldAttached = true;
@@ -1094,12 +1249,12 @@ function updateAgentShield() {
   }
 }
 
-// Safety net: while a shield is up, make sure it still matches the page it covers.
+// Safety net: while a shield is up, make sure it still matches the page it covers (same one-pixel tolerance as above).
 setInterval(() => {
   if (!agentShieldAttached || gone(agentShield) || !mainWindow || mainWindow.isDestroyed()) return;
   const view = manager.activeTabId ? views.get(manager.activeTabId) : null;
   if (gone(view)) return;
-  if (!sameBounds(view.getBounds(), agentShield.getBounds())) updateAgentShield();
+  if (movedMoreThan(view.getBounds(), agentShield.getBounds(), 1)) updateAgentShield();
 }, 400);
 
 // ---------------------------------------------------------------------------------------------
@@ -1301,7 +1456,9 @@ ipcMain.handle('tabs-open-agent', async (event, { tabId, url, label, groupId } =
   });
   // A worker tab exists to be worked in: it is marked working from the moment it opens.
   agentOverlays.set(tabId, { status: 'working', step: safeLabel, holdUntil: 0 });
+  touchOffscreenOrder(tabId);
   const view = ensureView(tab.id);
+  scheduleSync();
   return getDevToolsTargetId(view.webContents);
 });
 
@@ -1316,6 +1473,9 @@ ipcMain.handle('tabs-get-info', async (event, tabId) => {
     targetId: await getDevToolsTargetId(view.webContents),
     url: view.webContents.getURL(),
     title: view.webContents.getTitle(),
+    bounds: typeof view.getBounds === 'function' ? view.getBounds() : null,
+    visible: typeof view.getVisible === 'function' ? view.getVisible() : true,
+    attached: Boolean(mainWindow?.contentView?.children?.includes?.(view)),
   };
 });
 
@@ -1338,6 +1498,7 @@ ipcMain.on('tabs-set-agent-status', (event, tabId, status, step) => {
     manager.updateTab(tabId, { agent: null });
     for (const id of children) { agentOverlays.delete(id); manager.updateTab(id, { agent: null }); }
     updateAgentShield();
+    scheduleSync();
     return;
   }
   if (!AGENT_TAB_STATUSES.has(status)) return;
@@ -1364,6 +1525,11 @@ ipcMain.handle('tabs-get-active-target', async (event) => {
   const view = ensureView(manager.activeTabId);
   if (gone(view)) return null;
   return { tabId: manager.activeTabId, targetId: await getDevToolsTargetId(view.webContents) };
+});
+
+ipcMain.handle('downloads-get-recent', (event, limit = 5) => {
+  if (!isAuthorizedSender(event)) throw new Error('Unauthorized sender');
+  return downloadTracker.recent(limit);
 });
 
 // The Stop button on the shield: hand the request to the React shell, which owns stopping agents.

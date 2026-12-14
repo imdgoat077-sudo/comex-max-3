@@ -30,6 +30,7 @@ import struct
 import sys
 import time
 import uuid
+import weakref
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .viewport import (
@@ -84,6 +85,7 @@ async def evaluate_readonly(
     *,
     timeout_ms: int = DEFAULT_EVAL_TIMEOUT_MS,
     max_chars: int = MAX_EVAL_OUTPUT_CHARS,
+    session_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Evaluate JavaScript in the page with `throwOnSideEffect`: V8 refuses anything that could change
@@ -99,6 +101,7 @@ async def evaluate_readonly(
     expression = _rewrite_get_element_by_id(expression)
 
     try:
+        send_kw: Dict[str, Any] = {"session_id": session_id} if session_id else {}
         res = await cdp.send("Runtime.evaluate", {
             "expression": expression,
             "returnByValue": True,
@@ -107,7 +110,7 @@ async def evaluate_readonly(
             "awaitPromise": False,
             "silent": True,
             "generatePreview": False,
-        })
+        }, **send_kw)
     except asyncio.CancelledError:
         raise
     except Exception as e:  # the CDP client raises on protocol errors such as "Execution was terminated"
@@ -472,23 +475,375 @@ async def read_table(
 #  Viewport and screenshots
 # ──────────────────────────────────────────────────────────────────────
 
-async def measure_viewport(cdp: Any) -> Dict[str, float]:
-    """CSS-pixel viewport, scroll offset and DPR (Page.getLayoutMetrics already includes browser zoom)."""
+# Track CDP sessions that have had synthetic Emulation.setDeviceMetricsOverride applied.
+_SYNTHETIC_VIEWPORTS: "weakref.WeakKeyDictionary[Any, Dict[str, Any]]" = weakref.WeakKeyDictionary()
+_SYNTHETIC_VIEWPORTS_BY_ID: Dict[int, Dict[str, Any]] = {}
+
+
+def mark_synthetic_viewport(cdp: Any, active: bool = True, *, width: int = 1280, height: int = 800) -> None:
+    """Record whether a CDP session currently has a synthetic Emulation override active."""
+    info = {"active": bool(active), "width": float(width), "height": float(height)}
+    try:
+        if active:
+            _SYNTHETIC_VIEWPORTS[cdp] = info
+        else:
+            _SYNTHETIC_VIEWPORTS.pop(cdp, None)
+    except TypeError:
+        if active:
+            _SYNTHETIC_VIEWPORTS_BY_ID[id(cdp)] = info
+        else:
+            _SYNTHETIC_VIEWPORTS_BY_ID.pop(id(cdp), None)
+    try:
+        setattr(cdp, "_comex_synthetic_viewport", info if active else None)
+    except Exception:
+        pass
+
+
+def get_synthetic_viewport(cdp: Any) -> Optional[Dict[str, Any]]:
+    """Return synthetic override metadata if an Emulation override is active on this CDP session."""
+    try:
+        info = _SYNTHETIC_VIEWPORTS.get(cdp)
+        if info and info.get("active"):
+            return dict(info)
+    except TypeError:
+        pass
+    info = _SYNTHETIC_VIEWPORTS_BY_ID.get(id(cdp))
+    if info and info.get("active"):
+        return dict(info)
+    attr = getattr(cdp, "_comex_synthetic_viewport", None)
+    if isinstance(attr, dict) and attr.get("active"):
+        return dict(attr)
+    return None
+
+
+def _cdp_target_id(cdp: Any) -> Optional[str]:
+    """Extract canonical Chromium target ID from a CDP client when available."""
+    tid = getattr(cdp, "target_id", None)
+    if isinstance(tid, str) and tid.strip():
+        return tid.strip()
+    ws_url = getattr(cdp, "ws_url", None)
+    if isinstance(ws_url, str) and "/devtools/page/" in ws_url:
+        tail = ws_url.rsplit("/devtools/page/", 1)[-1].split("?", 1)[0].strip("/")
+        if tail:
+            return tail
+    return None
+
+
+def _electron_physical_check(
+    electron_view: Optional[Dict[str, Any]],
+    *,
+    expected_target_id: Optional[str] = None,
+    expected_tab_id: Optional[str] = None,
+    expected_web_contents_id: Optional[int] = None,
+) -> Optional[Tuple[float, float, bool, bool]]:
+    """
+    Extract (width, height, physically_usable, identity_mismatch) from Electron WebContentsView metadata.
+    Never trusts bounds belonging to another WebContents/target or tab_id, or missing/stale identity.
+    """
+    if not isinstance(electron_view, dict):
+        return None
+    if electron_view.get("stale") is True:
+        return 0.0, 0.0, False, True
+    view_tid = electron_view.get("targetId")
+    view_tab = electron_view.get("tabId")
+    view_wc = electron_view.get("webContentsId")
+    if expected_target_id:
+        if not view_tid or str(view_tid).strip() != str(expected_target_id).strip():
+            return 0.0, 0.0, False, True
+    if expected_tab_id:
+        if not view_tab or str(view_tab).strip() != str(expected_tab_id).strip():
+            return 0.0, 0.0, False, True
+    if expected_web_contents_id is not None:
+        if view_wc is None or str(view_wc).strip() != str(expected_web_contents_id).strip():
+            return 0.0, 0.0, False, True
+    bounds = electron_view.get("bounds")
+    if not isinstance(bounds, dict):
+        return None
+    ew = float(bounds.get("width") or 0.0)
+    eh = float(bounds.get("height") or 0.0)
+    attached = electron_view.get("attached")
+    visible = electron_view.get("visible")
+    usable = (ew > 0.0 and eh > 0.0) and (attached is not False) and (visible is not False)
+    return ew, eh, usable, False
+
+
+async def measure_viewport(
+    cdp: Any,
+    *,
+    electron_view: Optional[Dict[str, Any]] = None,
+    expected_target_id: Optional[str] = None,
+    expected_tab_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """CSS-pixel viewport, scroll offset, DPR, and physical-vs-synthetic provenance."""
     metrics, dpr_res = await asyncio.gather(
         cdp.send("Page.getLayoutMetrics", {}),
         cdp.send("Runtime.evaluate", {"expression": "window.devicePixelRatio || 1", "returnByValue": True}),
     )
     vv = metrics.get("cssVisualViewport") or metrics.get("visualViewport") or {}
     lv = metrics.get("cssLayoutViewport") or metrics.get("layoutViewport") or {}
-    width = vv.get("clientWidth") or lv.get("clientWidth") or 0
-    height = vv.get("clientHeight") or lv.get("clientHeight") or 0
+    width = float(vv.get("clientWidth") or lv.get("clientWidth") or 0.0)
+    height = float(vv.get("clientHeight") or lv.get("clientHeight") or 0.0)
+
+    syn = get_synthetic_viewport(cdp)
+    synthetic_active = syn is not None
+    eff_target_id = expected_target_id or _cdp_target_id(cdp)
+    elec = _electron_physical_check(
+        electron_view,
+        expected_target_id=eff_target_id,
+        expected_tab_id=expected_tab_id,
+    )
+
+    if elec is not None:
+        ew, eh, e_usable, id_mismatch = elec
+        if id_mismatch:
+            physically_usable = False
+            provenance = "electron_identity_mismatch"
+            phys_w, phys_h = 0.0, 0.0
+        else:
+            physically_usable = e_usable and not synthetic_active
+            provenance = "electron_verified" if physically_usable else (
+                "cdp_emulated_unverified" if synthetic_active else "electron_inert"
+            )
+            phys_w, phys_h = ew, eh
+    elif synthetic_active:
+        # Page.getLayoutMetrics reflects emulated metrics: never treat as physically usable.
+        physically_usable = False
+        provenance = "cdp_emulated_unverified"
+        phys_w, phys_h = 0.0, 0.0
+    else:
+        physically_usable = width > 0.0 and height > 0.0
+        provenance = "cdp_layout_metrics"
+        phys_w, phys_h = width, height
+
     return {
-        "width": float(width),
-        "height": float(height),
+        "width": width,
+        "height": height,
+        "physical_width": phys_w,
+        "physical_height": phys_h,
         "scroll_x": float(vv.get("pageX", 0.0)),
         "scroll_y": float(vv.get("pageY", 0.0)),
         "dpr": float(dpr_res.get("result", {}).get("value", 1.0) or 1.0),
+        "physically_usable": physically_usable,
+        "synthetic_override": synthetic_active,
+        "provenance": provenance,
+        "input_permitted": physically_usable,
     }
+
+
+async def assess_viewport_state(
+    cdp: Any,
+    *,
+    electron_view: Optional[Dict[str, Any]] = None,
+    expected_target_id: Optional[str] = None,
+    expected_tab_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Structured separation of physical viewport, synthetic override, and pointer input permission."""
+    vp = await measure_viewport(
+        cdp,
+        electron_view=electron_view,
+        expected_target_id=expected_target_id,
+        expected_tab_id=expected_tab_id,
+    )
+    syn = get_synthetic_viewport(cdp)
+    return {
+        "physical": {
+            "width": vp["physical_width"],
+            "height": vp["physical_height"],
+            "physically_usable": vp["physically_usable"],
+            "provenance": vp["provenance"],
+        },
+        "synthetic": (
+            {
+                "width": vp["width"] if vp["width"] > 0 else syn["width"],
+                "height": vp["height"] if vp["height"] > 0 else syn["height"],
+                "synthetic_override": True,
+            }
+            if syn is not None
+            else None
+        ),
+        "input_permitted": vp["input_permitted"],
+    }
+
+
+async def ensure_layout_viewport(
+    cdp: Any,
+    default_width: int = 1280,
+    default_height: int = 800,
+    *,
+    electron_view: Optional[Dict[str, Any]] = None,
+    expected_target_id: Optional[str] = None,
+    expected_tab_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Ensure CSS/DOM layout has non-zero dimensions for inspection/diagnostics without granting
+    physical pointer input permission.
+    """
+    state = await assess_viewport_state(
+        cdp,
+        electron_view=electron_view,
+        expected_target_id=expected_target_id,
+        expected_tab_id=expected_tab_id,
+    )
+    if state["physical"]["physically_usable"]:
+        return state
+    if state["synthetic"] is not None:
+        return state
+    try:
+        await cdp.send(
+            "Emulation.setDeviceMetricsOverride",
+            {
+                "width": int(default_width),
+                "height": int(default_height),
+                "deviceScaleFactor": 1,
+                "mobile": False,
+            },
+        )
+    except Exception:
+        pass
+    mark_synthetic_viewport(cdp, True, width=default_width, height=default_height)
+    return await assess_viewport_state(
+        cdp,
+        electron_view=electron_view,
+        expected_target_id=expected_target_id,
+        expected_tab_id=expected_tab_id,
+    )
+
+
+async def clear_layout_viewport(
+    cdp: Any,
+    *,
+    electron_view: Optional[Dict[str, Any]] = None,
+    expected_target_id: Optional[str] = None,
+    expected_tab_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Clear any synthetic Emulation device-metrics override and re-assess physical viewport state."""
+    try:
+        await cdp.send("Emulation.clearDeviceMetricsOverride", {})
+    except Exception:
+        pass
+    mark_synthetic_viewport(cdp, False)
+    return await assess_viewport_state(
+        cdp,
+        electron_view=electron_view,
+        expected_target_id=expected_target_id,
+        expected_tab_id=expected_tab_id,
+    )
+
+
+async def diagnose_action_failure(
+    cdp: Any,
+    *,
+    selector: str = "",
+    x: Optional[float] = None,
+    y: Optional[float] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Lightweight (~2.6ms, zero-vision) failure diagnostic for an already-authorized tab session.
+    Checks target rect/computed styles and document.elementFromPoint(x, y) blocker without screenshots.
+    """
+    if cdp is None:
+        return None
+    sel_json = json.dumps(selector or "")
+    x_json = json.dumps(float(x)) if x is not None else "null"
+    y_json = json.dumps(float(y)) if y is not None else "null"
+    expr = f"""(() => {{
+        const sel = {sel_json};
+        let hx = {x_json};
+        let hy = {y_json};
+        const vw = window.innerWidth || 0;
+        const vh = window.innerHeight || 0;
+        let targetInfo = null;
+        let el = null;
+        if (sel) {{
+            try {{ el = document.querySelector(sel); }} catch (_e) {{ el = null; }}
+            if (el) {{
+                const r = el.getBoundingClientRect();
+                const cs = window.getComputedStyle(el);
+                targetInfo = {{
+                    found: true,
+                    rect: {{ x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) }},
+                    computed: {{
+                        display: cs.display,
+                        visibility: cs.visibility,
+                        opacity: cs.opacity,
+                        pointerEvents: cs.pointerEvents,
+                    }},
+                }};
+                if (hx === null && r.width > 0 && r.height > 0) {{
+                    hx = r.x + r.width / 2;
+                    hy = r.y + r.height / 2;
+                }}
+            }} else {{
+                targetInfo = {{ found: false }};
+            }}
+        }}
+        let blocker = null;
+        if (hx !== null && hy !== null && Number.isFinite(hx) && Number.isFinite(hy)) {{
+            const topEl = document.elementFromPoint(hx, hy);
+            if (topEl && (!el || (topEl !== el && !el.contains(topEl)))) {{
+                const bcs = window.getComputedStyle(topEl);
+                blocker = {{
+                    tag: (topEl.tagName || '').toLowerCase(),
+                    id: topEl.id || '',
+                    className: typeof topEl.className === 'string' ? topEl.className.slice(0, 80) : '',
+                    text: (topEl.innerText || topEl.getAttribute('aria-label') || '').trim().slice(0, 80),
+                    zIndex: bcs.zIndex || 'auto',
+                    pointerEvents: bcs.pointerEvents || 'auto',
+                }};
+            }}
+        }}
+        return {{
+            viewport: {{ w: vw, h: vh }},
+            target: targetInfo,
+            hit_point: (hx !== null && hy !== null) ? [Math.round(hx), Math.round(hy)] : null,
+            blocker,
+        }};
+    }})()"""
+    try:
+        res = await cdp.send("Runtime.evaluate", {"expression": expr, "returnByValue": True, "awaitPromise": False})
+        val = (res.get("result") or {}).get("value") if isinstance(res, dict) else None
+        return val if isinstance(val, dict) else None
+    except Exception:
+        return None
+
+
+def format_failure_diagnostic(diag: Optional[Dict[str, Any]]) -> str:
+    """Format a concise 1-line summary of diagnose_action_failure output."""
+    if not isinstance(diag, dict):
+        return ""
+    parts: List[str] = []
+    blocker = diag.get("blocker")
+    if isinstance(blocker, dict) and blocker.get("tag"):
+        ident = blocker["tag"]
+        if blocker.get("id"):
+            ident += f"#{blocker['id']}"
+        elif blocker.get("className"):
+            ident += "." + str(blocker["className"]).split()[0]
+        pt = diag.get("hit_point")
+        at_s = f" at ({pt[0]}, {pt[1]})" if isinstance(pt, (list, tuple)) and len(pt) >= 2 else ""
+        txt = f' ("{blocker["text"]}")' if blocker.get("text") else ""
+        parts.append(f"blocked{at_s} by <{ident}>{txt}")
+    target = diag.get("target")
+    if isinstance(target, dict):
+        if target.get("found") is False:
+            parts.append("target not found in DOM")
+        elif isinstance(target.get("computed"), dict):
+            c = target["computed"]
+            if c.get("display") == "none" or c.get("visibility") == "hidden" or c.get("pointerEvents") == "none":
+                parts.append(f"target style display={c.get('display')} visibility={c.get('visibility')} pointerEvents={c.get('pointerEvents')}")
+    vp = diag.get("viewport")
+    if isinstance(vp, dict) and "w" in vp and "h" in vp:
+        parts.append(f"viewport={vp['w']}x{vp['h']}")
+    xhrs = diag.get("recent_failed_xhr")
+    if isinstance(xhrs, list) and xhrs:
+        xhr_bits = []
+        for x in xhrs[-3:]:
+            m = str(x.get("method") or "GET")
+            u = str(x.get("url") or "")[:70]
+            st = x.get("status")
+            xhr_bits.append(f"{m} {u} -> {st}")
+        parts.append(f"recent_xhr=[{'; '.join(xhr_bits)}]")
+    return f"[Diagnostic: {'; '.join(parts)}]" if parts else ""
 
 
 def image_size(data: bytes) -> Tuple[int, int]:
@@ -924,15 +1279,68 @@ _SELECT_JS = r"""
 """
 
 
-async def select_option(cdp: Any, selector: str, value: str) -> Dict[str, Any]:
+_SELECT_ON_ELEMENT_FN = r"""
+function(want) {
+  const el = this;
+  if (!el) return { error: 'not_found' };
+  if (el.tagName !== 'SELECT') return { error: 'not_select', tag: (el.tagName || '').toLowerCase() };
+  if (el.disabled) return { error: 'disabled' };
+  const norm = (t) => (t || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const opts = Array.from(el.options);
+  let hit = opts.find(o => o.value === want) || opts.find(o => norm(o.text) === norm(want)) ||
+            opts.find(o => norm(o.text).startsWith(norm(want)));
+  if (!hit) return { error: 'no_such_option', options: opts.slice(0, 40).map(o => o.text.trim()) };
+  if (hit.disabled) return { error: 'option_disabled' };
+  el.value = hit.value;
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+  return { selected: { value: hit.value, label: hit.text.trim() }, options: opts.length };
+}
+"""
+
+
+async def select_option(
+    cdp: Any,
+    selector: str,
+    value: str,
+    *,
+    backend_node_id: Optional[int] = None,
+    session_id: Optional[str] = None,
+) -> Dict[str, Any]:
     if not isinstance(selector, str) or not selector.strip() or len(selector) > 500:
         raise PageIOError("validation", "selector must be a non-empty string up to 500 characters.")
     if not isinstance(value, str) or not value.strip() or len(value) > 200:
         raise PageIOError("validation", "value must be the option's value or visible text (up to 200 characters).")
-    res = await cdp.send("Runtime.evaluate", {
-        "expression": f"({_SELECT_JS.strip()})({json.dumps(selector.strip())}, {json.dumps(value.strip())})",
-        "returnByValue": True, "timeout": 2000, "silent": True,
-    })
+    send_kw: Dict[str, Any] = {"session_id": session_id} if session_id else {}
+    if backend_node_id is not None:
+        try:
+            obj_res = await cdp.send("DOM.resolveNode", {"backendNodeId": int(backend_node_id)}, **send_kw)
+        except Exception as exc:
+            raise PageIOError("not_found", f"No element matches {selector!r} (backendNodeId {backend_node_id}): {exc}") from exc
+        object_id = ((obj_res or {}).get("object") or {}).get("objectId")
+        if not object_id:
+            raise PageIOError("not_found", f"No element matches {selector!r}; backendNodeId {backend_node_id} not resolved.")
+        try:
+            res = await cdp.send(
+                "Runtime.callFunctionOn",
+                {
+                    "objectId": object_id,
+                    "functionDeclaration": _SELECT_ON_ELEMENT_FN.strip(),
+                    "arguments": [{"value": value.strip()}],
+                    "returnByValue": True,
+                },
+                **send_kw,
+            )
+        finally:
+            try:
+                await cdp.send("Runtime.releaseObject", {"objectId": object_id}, **send_kw)
+            except Exception:
+                pass
+    else:
+        res = await cdp.send("Runtime.evaluate", {
+            "expression": f"({_SELECT_JS.strip()})({json.dumps(selector.strip())}, {json.dumps(value.strip())})",
+            "returnByValue": True, "timeout": 2000, "silent": True,
+        }, **send_kw)
     if res.get("exceptionDetails"):
         raise PageIOError("js_error", str(res["exceptionDetails"].get("text", "error"))[:200])
     out = res.get("result", {}).get("value") or {}

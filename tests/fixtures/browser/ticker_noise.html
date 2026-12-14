@@ -1,0 +1,20 @@
+<!doctype html>
+<meta charset="utf-8"><title>ticker_noise</title>
+<!-- TESTS: periodic mutators. Load, wait >=2s so noise is learnt (>=k mutations before t0), then click #add.
+     EXPECT: settle ends ~Q + 100ms despite #clock (500ms) and #carousel (1s) mutating forever;
+     delta contains only the new <li>; #clock and #carousel are excluded as noise. -->
+<time id="clock"></time>
+<div id="carousel">slide 0</div>
+<button id="add" type="button">Add item</button>
+<ul id="list"></ul>
+<script>
+const clk = document.getElementById('clock'), car = document.getElementById('carousel'),
+      list = document.getElementById('list');
+let i = 0;
+clk.textContent = new Date().toISOString();
+setInterval(() => { clk.textContent = new Date().toISOString(); }, 500);
+setInterval(() => { car.textContent = 'slide ' + (++i % 4); }, 1000);
+document.getElementById('add').onclick = () => setTimeout(() => {
+  const li = document.createElement('li'); li.textContent = 'Item ' + (list.children.length + 1); list.append(li);
+}, 100);
+</script>

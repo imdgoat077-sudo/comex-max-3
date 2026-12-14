@@ -1,0 +1,18 @@
+<!doctype html>
+<meta charset="utf-8"><title>hidden_tab</title>
+<!-- TESTS: act on a hidden/detached view. rAF does not run there; page timers are throttled (~1s).
+     EXPECT: act returns well under the 1.5s cap and never waits on rAF; #sync changes at once;
+     #late may arrive ~1s later when hidden (acceptable, must not break ok).
+     PROBE: read window.__rafTicks via main-world Runtime.evaluate. It stays 0 while hidden;
+     use it to check whether an attached-but-offscreen view ticks. -->
+<button id="go" type="button">Go</button>
+<p id="sync">idle</p>
+<p id="late">idle</p>
+<script>
+window.__rafTicks = 0;
+(function t(){ window.__rafTicks++; requestAnimationFrame(t); })();
+document.getElementById('go').onclick = () => {
+  document.getElementById('sync').textContent = 'sync done';
+  setTimeout(() => { document.getElementById('late').textContent = 'late done'; }, 100);
+};
+</script>

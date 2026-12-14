@@ -46,6 +46,32 @@ HARD_MAX_BYTES = 200000
 SPILL_TTL_S = 900.0
 SPILL_MAX_FILES = 128
 
+#: Roles that name the whole page (or carry no container meaning), so their name is
+#: noise as an ancestor hint: every ref under one would say `in RootWebArea "…"`.
+NON_CONTAINER_ROLES = frozenset({"RootWebArea", "WebArea", "document"})
+
+#: An ancestor hint is a disambiguator, not a transcript. Long row/card names are
+#: capped so the hint cannot cost as much as the tree it replaced.
+CONTEXT_MAX_CHARS = 60
+
+
+def _cap(text: str) -> str:
+    return text if len(text) <= CONTEXT_MAX_CHARS else text[:CONTEXT_MAX_CHARS - 3] + "..."
+
+
+def _context_label(role: str, name: str, text: str = "") -> Optional[str]:
+    """`listitem "Product 3"` — the nearest *informative* ancestor, capped.
+
+    A name is preferred, but an unnamed container still disambiguates through the
+    text it contains. That fallback is not decoration: measured on a fixture of
+    twelve `Add to cart` buttons in unnamed ``<li>`` rows, a name-only rule produced
+    **zero** hints, leaving all twelve refs identical in a flat index.
+    """
+    if role in NON_CONTAINER_ROLES:
+        return None
+    label = name or text
+    return f'{role} "{_cap(label)}"' if label else None
+
 
 @dataclass
 class RefEntry:
@@ -61,8 +87,20 @@ class RefEntry:
     #: "ax" (accessibility tree) or "dom" (DOM supplement). Lets a client tell a
     #: possibly-lagging tree entry from a live DOM entry.
     source: str = "ax"
+    #: Label of the nearest informative ancestor (``row "iPhone 15"``, or the row's own
+    #: text when it has no name). The accessibility tree is the only place container
+    #: nesting exists, so without this a flat ref index makes two identically-named
+    #: elements indistinguishable. Carried only when the (role, name) pair is not
+    #: unique in the snapshot.
+    context: Optional[str] = None
+    state: Optional[Dict[str, Any]] = None
+    bounds: Optional[Tuple[int, int, int, int]] = None
+    center: Optional[Tuple[int, int]] = None
+    region: Optional[str] = None
+    fp: Optional[str] = None
+    rebound: bool = False
 
-    def public(self) -> Dict[str, Any]:
+    def public(self, *, context: bool = False) -> Dict[str, Any]:
         out: Dict[str, Any] = {"ref": self.ref, "role": self.role, "name": self.name}
         if self.value is not None:
             out["value"] = self.value
@@ -72,6 +110,20 @@ class RefEntry:
             out["selector"] = self.selector
         if self.source != "ax":
             out["source"] = self.source
+        if context and self.context:
+            out["context"] = self.context
+        if self.state:
+            out["state"] = dict(self.state)
+        if self.bounds is not None:
+            out["bounds"] = list(self.bounds)
+        if self.center is not None:
+            out["center"] = list(self.center)
+        if self.region:
+            out["region"] = self.region
+        if self.fp:
+            out["fp"] = self.fp
+        if self.rebound:
+            out["rebound"] = True
         return out
 
 
@@ -87,6 +139,8 @@ class SnapshotState:
     #: Path of the spilled full-snapshot file when this snapshot was truncated, so
     #: the registry can delete it when the snapshot is superseded or evicted.
     spilled_to: Optional[str] = None
+    page_text: Optional[str] = None
+    vspc_stats: Optional[Dict[str, Any]] = None
 
 
 @dataclass
@@ -273,23 +327,82 @@ class RefRegistry:
         previous: Optional[SnapshotState] = None,
         dom_entries: Optional[List[Dict[str, Any]]] = None,
         url: Optional[str] = None,
+        bounds_by_backend: Optional[Dict[int, Tuple[int, int, int, int]]] = None,
+        meta_by_backend: Optional[Dict[int, Any]] = None,
+        occluders: Optional[List[Any]] = None,
+        parent_map_by_doc: Optional[Dict[int, Dict[int, int]]] = None,
     ) -> SnapshotRender:
+        from vspc.compiler import (
+            LANDMARK_REGIONS,
+            build_structural_fingerprint,
+            cull_occluded_elements,
+        )
+
         generation = secrets.token_hex(8)
         by_id: Dict[str, Dict[str, Any]] = {}
+        parent_of: Dict[str, str] = {}
         child_ids: set[str] = set()
         for node in nodes:
             nid = node.get("nodeId")
             if nid is None:
                 continue
-            by_id[str(nid)] = node
+            nid_s = str(nid)
+            by_id[nid_s] = node
             for child in node.get("childIds") or []:
-                child_ids.add(str(child))
+                c_s = str(child)
+                child_ids.add(c_s)
+                parent_of[c_s] = nid_s
 
         root_ids = [nid for nid in by_id if nid not in child_ids]
         # AX trees are usually rooted at RootWebArea; fall back to insertion order.
         root_ids = root_ids or list(by_id)[:1]
 
         state = SnapshotState(generation=generation, created_at=time.monotonic(), url=url)
+
+        # VSPC Stage 2 occlusion culling across actionable AX nodes (guarded by fidelity oracle)
+        occluded_backend_ids: set[int] = set()
+        occluded_culled = 0
+        if meta_by_backend and occluders:
+            raw_cand: List[Tuple[Dict[str, Any], Optional[Any]]] = []
+            for node in nodes:
+                if node.get("ignored"):
+                    continue
+                role = str((node.get("role") or {}).get("value") or "").strip()
+                bid = node.get("backendDOMNodeId")
+                if role in INTERACTIVE_ROLES and isinstance(bid, int):
+                    raw_cand.append((node, meta_by_backend.get(bid)))
+            if raw_cand:
+                kept, occluded_culled = cull_occluded_elements(
+                    raw_cand, occluders, parent_map_by_doc or {},
+                )
+                kept_obj_ids = {id(n) for n in kept}
+                for n, _ in raw_cand:
+                    if id(n) not in kept_obj_ids and isinstance(n.get("backendDOMNodeId"), int):
+                        occluded_backend_ids.add(int(n["backendDOMNodeId"]))
+
+        prev_fps: set[str] = set()
+        prev_backends: set[int] = set()
+        if previous is not None:
+            for e in previous.entries.values():
+                if e.fp:
+                    prev_fps.add(e.fp)
+                if e.backend_node_id is not None:
+                    prev_backends.add(e.backend_node_id)
+        slot_counts: Dict[Tuple[str, str, str], int] = {}
+
+        def _region_of(node: Dict[str, Any]) -> str:
+            cur = parent_of.get(str(node.get("nodeId") or ""))
+            steps = 0
+            while cur and steps < 16:
+                pnode = by_id.get(cur)
+                if pnode is None:
+                    break
+                prole = str((pnode.get("role") or {}).get("value") or "").lower()
+                if prole in LANDMARK_REGIONS:
+                    return LANDMARK_REGIONS[prole]
+                cur = parent_of.get(cur)
+                steps += 1
+            return "page"
 
         max_bytes = max(256, min(int(max_bytes), HARD_MAX_BYTES))
         max_depth = max(1, min(int(depth), 64))
@@ -318,23 +431,88 @@ class RefRegistry:
         lines: List[str] = []
         counter = [0]
 
-        def assign_ref(node: Dict[str, Any], role: str, name: str, value: Optional[str], href: Optional[str]) -> str:
+        text_of_memo: Dict[str, str] = {}
+
+        def subtree_text(node: Dict[str, Any]) -> str:
+            """
+            The static text inside `node`, breadth-first, capped.
+
+            Used only to label an *unnamed* container, so the search stops as soon as
+            it has enough to disambiguate (and a malformed tree cannot loop).
+            """
+            nid = str(node.get("nodeId") or "")
+            if nid and nid in text_of_memo:
+                return text_of_memo[nid]
+            text_of_memo[nid] = ""
+            bits: List[str] = []
+            queue = [node]
+            seen = 0
+            while queue and seen < 500 and sum(len(b) + 1 for b in bits) < CONTEXT_MAX_CHARS:
+                cur = queue.pop(0)
+                seen += 1
+                cur_role = str((cur.get("role") or {}).get("value") or "")
+                label = str((cur.get("name") or {}).get("value") or "").strip()
+                # `InlineTextBox` repeats its `StaticText` parent verbatim, so collapse
+                # runs. Nested controls are skipped entirely: "Add to cart" is the
+                # button's label, not the row's, and it is the same for every row.
+                if cur_role in TEXT_ROLES and label and (not bits or bits[-1] != label):
+                    bits.append(label)
+                for cid in cur.get("childIds") or []:
+                    child = by_id.get(str(cid))
+                    if child is None:
+                        continue
+                    child_role = str((child.get("role") or {}).get("value") or "")
+                    if child_role not in INTERACTIVE_ROLES:
+                        queue.append(child)
+            out = " ".join(bits)
+            if nid:
+                text_of_memo[nid] = out
+            return out
+
+        def context_for(node: Dict[str, Any], role: str, name: str) -> Optional[str]:
+            """The hint to hand down to this node's children (name, else its own text)."""
+            return _context_label(role, name, "" if name else subtree_text(node))
+
+        def assign_ref(node: Dict[str, Any], role: str, name: str, value: Optional[str], href: Optional[str],
+                       context: Optional[str] = None,
+                       node_state: Optional[Dict[str, Any]] = None) -> str:
             counter[0] += 1
             ref = f"e{counter[0]}"
             backend = node.get("backendDOMNodeId")
+            b_int = int(backend) if isinstance(backend, int) else None
+            b_rect = bounds_by_backend.get(b_int) if (bounds_by_backend and b_int is not None) else None
+            center = (round(b_rect[0] + b_rect[2] / 2.0), round(b_rect[1] + b_rect[3] / 2.0)) if b_rect is not None else None
+            region = _region_of(node) if meta_by_backend is not None or bounds_by_backend is not None else None
+            fp: Optional[str] = None
+            rebound = False
+            if meta_by_backend is not None or bounds_by_backend is not None:
+                skey = (region or "page", role.lower(), name.lower()[:40])
+                slot = slot_counts.get(skey, 0)
+                slot_counts[skey] = slot + 1
+                fp = build_structural_fingerprint(
+                    role=role, name=name, region=region or "page", sibling_slot=slot,
+                )
+                rebound = (fp in prev_fps) or (b_int is not None and b_int in prev_backends)
             entry = RefEntry(
                 ref=ref,
-                backend_node_id=int(backend) if isinstance(backend, int) else None,
+                backend_node_id=b_int,
                 role=role,
                 name=name,
                 value=value,
                 href=href,
+                context=context,
+                state=dict(node_state) if node_state else None,
+                bounds=b_rect,
+                center=center,
+                region=region,
+                fp=fp,
+                rebound=rebound,
             )
             state.entries[ref] = entry
             state.order.append(ref)
             return ref
 
-        def render_node(node: Dict[str, Any], level: int) -> None:
+        def render_node(node: Dict[str, Any], level: int, context: Optional[str] = None) -> None:
             if len(lines) >= MAX_SNAPSHOT_LINES or level > max_depth:
                 return
             role = str((node.get("role") or {}).get("value") or "").strip() or "generic"
@@ -344,7 +522,14 @@ class RefRegistry:
             href = props.get("url") if isinstance(props.get("url"), str) else None
             backend = node.get("backendDOMNodeId")
             is_text = role in TEXT_ROLES
-            actionable = (not is_text) and role in INTERACTIVE_ROLES and isinstance(backend, int)
+            is_occluded = isinstance(backend, int) and int(backend) in occluded_backend_ids
+            actionable = (not is_text) and (not is_occluded) and role in INTERACTIVE_ROLES and isinstance(backend, int)
+
+            node_state: Dict[str, Any] = {}
+            for prop_name in ("checked", "disabled", "expanded", "focused", "selected", "pressed", "readonly", "required"):
+                pval = props.get(prop_name)
+                if pval in (True, "true", "mixed"):
+                    node_state[prop_name] = True if pval in (True, "true") else str(pval)
 
             include = True
             if scope_filter is not None:
@@ -353,7 +538,7 @@ class RefRegistry:
             if include and not node.get("ignored") and (name or actionable or is_text or role == "generic"):
                 indent = "  " * level
                 if actionable and include:
-                    ref = assign_ref(node, role, name, value, href)
+                    ref = assign_ref(node, role, name, value, href, context, node_state=node_state or None)
                 else:
                     ref = "-"
                 parts = [f"{indent}{ref}", role]
@@ -379,7 +564,7 @@ class RefRegistry:
             for child in node.get("childIds") or []:
                 child_node = by_id.get(str(child))
                 if child_node is not None:
-                    render_node(child_node, level + 1)
+                    render_node(child_node, level + 1, context_for(node, role, name) or context)
 
         def find_scope_node() -> Optional[Dict[str, Any]]:
             if scope_backend_id is None:
@@ -459,6 +644,11 @@ class RefRegistry:
             text = preview + note
 
         state.spilled_to = spilled_to
+        state.vspc_stats = {
+            "occluded_culled": occluded_culled,
+            "snapshot_present": bool(meta_by_backend or bounds_by_backend),
+            "rebound": sum(1 for e in state.entries.values() if e.rebound),
+        }
         return SnapshotRender(
             text=text,
             state=state,

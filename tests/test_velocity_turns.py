@@ -962,3 +962,703 @@ async def test_a_scoped_scroll_is_also_interactive_only(tmp_path):
     })
     assert resp["result"]["structuredContent"]["cause"] == "TARGET_NOT_INTERACTIVE"
 
+
+# ── V3 — the snapshot payload diet ───────────────────────────────────────────
+#
+# `structuredContent` already carries every ref as JSON. Re-rendering that same
+# tree as an indented text fence duplicated 51-61% of every snapshot's model-visible
+# bytes (measured on real pages by scripts/velocity_snapshot_diet_probe.py: a 30-link
+# page was 10,474 B, of which 6,367 B was the tree rendered a second time). The text
+# view is now a one-line header plus a compact one-line-per-ref index, so a client
+# that reads only `content` can still address every element — but the tree is not
+# re-listed.
+
+
+def _reads(tree):
+    """The AX read is allowed to happen more than once (settle, retry)."""
+    return [tree, tree, tree]
+
+
+def _content_text(resp):
+    return "\n".join(b.get("text", "") for b in resp["result"]["content"])
+
+
+def _nested_tree():
+    """A nested tree with text nodes the old tree fence would have re-listed."""
+    return [
+        {"nodeId": "1", "role": {"value": "RootWebArea"}, "name": {"value": "Page"},
+         "childIds": ["2"], "backendDOMNodeId": 1, "properties": []},
+        {"nodeId": "2", "role": {"value": "navigation"}, "name": {"value": "Menu"},
+         "childIds": ["3", "4"], "backendDOMNodeId": 2, "properties": []},
+        {"nodeId": "3", "role": {"value": "StaticText"}, "name": {"value": "Home"},
+         "childIds": [], "backendDOMNodeId": 3, "properties": []},
+        {"nodeId": "4", "role": {"value": "link"}, "name": {"value": "Pricing"},
+         "childIds": [], "backendDOMNodeId": 4,
+         "properties": [{"name": "url", "value": {"value": "https://example.com/pricing"}}]},
+    ]
+
+
+async def test_snapshot_content_does_not_re_render_the_tree(tmp_path):
+    """The text view must not duplicate the indentation and text nodes of the JSON."""
+    env = env_with(tmp_path, ax_reads=_reads(_nested_tree()), page_text="Welcome home")
+    ctx = ctx_for(env.auth.mint("v3"))
+    handle = await open_tab(env, ctx)
+
+    resp = await call(env, ctx, "snapshot", {"target": handle})
+    assert resp["result"]["isError"] is False
+    text = _content_text(resp)
+
+    # the ref is still addressable from the text view...
+    assert "e1 link" in text and "Pricing" in text
+    # ...but the tree's own scaffolding is gone
+    assert "RootWebArea" not in text and "StaticText" not in text
+    assert not any(line.startswith(("  ", "- ")) for line in text.splitlines())
+    # the header still describes the observation
+    assert "COMEX snapshot" in text and "refs=1" in text
+    # the href is not repeated: it is the largest field in the machine form
+    assert "https://example.com/pricing" not in text
+    assert resp["result"]["structuredContent"]["refs"][0]["href"] == "https://example.com/pricing"
+
+
+async def test_snapshot_content_lists_every_ref_for_a_content_only_client(tmp_path):
+    """A client that reads only `content` must still see every addressable element."""
+    env = env_with(tmp_path, ax_reads=_reads(AX_TREE), page_text="hello")
+    ctx = ctx_for(env.auth.mint("v3"))
+    handle = await open_tab(env, ctx)
+
+    resp = await call(env, ctx, "snapshot", {"target": handle})
+    text = _content_text(resp)
+    for entry in resp["result"]["structuredContent"]["refs"]:
+        assert entry["ref"] in text and entry["role"] in text
+
+
+async def test_snapshot_text_tracks_refs_not_irrelevant_nodes(tmp_path):
+    """The falsifier: the text view is a ref index, so non-ref nodes must not inflate it.
+
+    Under the old full-tree fence, 30 extra ``StaticText`` nodes added ~30 lines to
+    the text block. Under the diet they add nothing, because the text view lists only
+    what can be addressed.
+    """
+    def build(text_nodes):
+        nodes = [{"nodeId": "1", "role": {"value": "RootWebArea"}, "name": {"value": "Page"},
+                  "childIds": [str(i) for i in range(2, 12 + text_nodes)],
+                  "backendDOMNodeId": 1, "properties": []}]
+        nid = 2
+        for i in range(10):
+            nodes.append({"nodeId": str(nid), "role": {"value": "link"},
+                          "name": {"value": f"Item {i}"}, "childIds": [],
+                          "backendDOMNodeId": nid,
+                          "properties": [{"name": "url", "value": {"value": f"/i/{i}"}}]})
+            nid += 1
+        for i in range(text_nodes):
+            nodes.append({"nodeId": str(nid), "role": {"value": "StaticText"},
+                          "name": {"value": f"paragraph {i}"}, "childIds": [],
+                          "backendDOMNodeId": nid, "properties": []})
+            nid += 1
+        return nodes
+
+    async def text_len(sub, text_nodes):
+        env = env_with(tmp_path / sub, ax_reads=_reads(build(text_nodes)), page_text="x")
+        ctx = ctx_for(env.auth.mint("v3"))
+        handle = await open_tab(env, ctx)
+        resp = await call(env, ctx, "snapshot", {"target": handle})
+        refs = resp["result"]["structuredContent"]["refs"]
+        assert len(refs) == 10, refs
+        return len(_content_text(resp))
+
+    lean = await text_len("lean", 0)
+    fat = await text_len("fat", 30)
+    assert abs(fat - lean) < 200, f"30 text nodes changed the text view by {fat - lean} B"
+
+
+async def test_snapshot_content_records_truncation_and_the_spill(tmp_path):
+    """If the tree was truncated, the text view must say so and where the rest is.
+
+    ``max_bytes`` is clamped to a 256-byte floor (``refs.py``), so the tree has to be
+    genuinely large before anything spills.
+    """
+    big = _nested_tree()
+    for i in range(40):
+        nid = 100 + i
+        big.append({"nodeId": str(nid), "role": {"value": "link"},
+                    "name": {"value": f"A long descriptive link label number {i}"},
+                    "childIds": [], "backendDOMNodeId": nid,
+                    "properties": [{"name": "url", "value": {"value": f"/section/{i}/page"}}]})
+    big[0]["childIds"] = ["2"] + [str(100 + i) for i in range(40)]
+
+    env = env_with(tmp_path, ax_reads=_reads(big), page_text="x")
+    ctx = ctx_for(env.auth.mint("v3"))
+    handle = await open_tab(env, ctx)
+
+    resp = await call(env, ctx, "snapshot", {"target": handle, "max_bytes": 256})
+    structured = resp["result"]["structuredContent"]
+    text = _content_text(resp)
+    assert structured["truncated"] is True and structured["spilled_to"]
+    assert "truncated=true" in text and structured["spilled_to"] in text
+
+
+async def test_snapshot_text_can_drop_the_ref_index_entirely(tmp_path, monkeypatch):
+    """The wider cut is one flag away, and documented rather than implied."""
+    import comex_mcp.adapters as adapters
+
+    monkeypatch.setattr(adapters, "SNAPSHOT_TEXT_INCLUDES_REF_INDEX", False)
+    env = env_with(tmp_path, ax_reads=_reads(AX_TREE), page_text="hello")
+    ctx = ctx_for(env.auth.mint("v3"))
+    handle = await open_tab(env, ctx)
+
+    resp = await call(env, ctx, "snapshot", {"target": handle})
+    text = _content_text(resp)
+    assert "COMEX snapshot" in text and "hello" in text
+    assert not any(line.startswith("e") for line in text.splitlines())
+
+
+# agy's review of the diet (V3) flagged the one thing the flat index loses: the old
+# indented fence was the ONLY carrier of container nesting, so two elements that
+# differ only by which row/card they sit in become indistinguishable. That is a
+# turn-waster. The fix pays for an ancestor hint only where it is load-bearing.
+
+
+def _ambiguous_shop():
+    """Two `Add to cart` buttons that only their container can tell apart."""
+    return [
+        {"nodeId": "1", "role": {"value": "RootWebArea"}, "name": {"value": "Shop"},
+         "childIds": ["2", "4"], "backendDOMNodeId": 1, "properties": []},
+        {"nodeId": "2", "role": {"value": "group"}, "name": {"value": "iPhone 15"},
+         "childIds": ["3"], "backendDOMNodeId": 2, "properties": []},
+        {"nodeId": "3", "role": {"value": "button"}, "name": {"value": "Add to cart"},
+         "childIds": [], "backendDOMNodeId": 3, "properties": []},
+        {"nodeId": "4", "role": {"value": "group"}, "name": {"value": "Pixel 9"},
+         "childIds": ["5"], "backendDOMNodeId": 4, "properties": []},
+        {"nodeId": "5", "role": {"value": "button"}, "name": {"value": "Add to cart"},
+         "childIds": [], "backendDOMNodeId": 5, "properties": []},
+    ]
+
+
+async def test_snapshot_disambiguates_identically_named_elements(tmp_path):
+    """Two elements with the same role+name must stay tellable apart in one read."""
+    env = env_with(tmp_path, ax_reads=_reads(_ambiguous_shop()), page_text="shop")
+    ctx = ctx_for(env.auth.mint("v3"))
+    handle = await open_tab(env, ctx)
+
+    resp = await call(env, ctx, "snapshot", {"target": handle})
+    refs = resp["result"]["structuredContent"]["refs"]
+    assert [r["name"] for r in refs] == ["Add to cart", "Add to cart"]
+    assert [r.get("context") for r in refs] == ['group "iPhone 15"', 'group "Pixel 9"']
+
+    lines = [ln for ln in _content_text(resp).splitlines() if "Add to cart" in ln]
+    assert len(lines) == 2 and len(set(lines)) == 2, lines
+
+
+async def test_a_nameless_container_still_disambiguates(tmp_path):
+    """Measured shape: identical buttons in rows that have no accessible name.
+
+    A name-only rule produced zero hints here, leaving every ref identical.
+    """
+    tree = [
+        {"nodeId": "1", "role": {"value": "RootWebArea"}, "name": {"value": "Shop"},
+         "childIds": ["2", "5"], "backendDOMNodeId": 1, "properties": []},
+        {"nodeId": "2", "role": {"value": "listitem"}, "name": {"value": ""},
+         "childIds": ["3", "4"], "backendDOMNodeId": 2, "properties": []},
+        {"nodeId": "3", "role": {"value": "StaticText"}, "name": {"value": "Product 3"},
+         "childIds": [], "backendDOMNodeId": 3, "properties": []},
+        {"nodeId": "4", "role": {"value": "button"}, "name": {"value": "Add to cart"},
+         "childIds": [], "backendDOMNodeId": 4, "properties": []},
+        {"nodeId": "5", "role": {"value": "listitem"}, "name": {"value": ""},
+         "childIds": ["6", "7"], "backendDOMNodeId": 5, "properties": []},
+        {"nodeId": "6", "role": {"value": "StaticText"}, "name": {"value": "Product 4"},
+         "childIds": [], "backendDOMNodeId": 6, "properties": []},
+        {"nodeId": "7", "role": {"value": "button"}, "name": {"value": "Add to cart"},
+         "childIds": [], "backendDOMNodeId": 7, "properties": []},
+    ]
+    env = env_with(tmp_path, ax_reads=_reads(tree), page_text="shop")
+    ctx = ctx_for(env.auth.mint("v3"))
+    handle = await open_tab(env, ctx)
+
+    resp = await call(env, ctx, "snapshot", {"target": handle})
+    refs = resp["result"]["structuredContent"]["refs"]
+    assert [r.get("context") for r in refs] == ['listitem "Product 3"', 'listitem "Product 4"']
+
+    lines = [ln for ln in _content_text(resp).splitlines() if "Add to cart" in ln]
+    assert len(lines) == 2 and len(set(lines)) == 2, lines
+
+
+async def test_snapshot_omits_the_container_hint_when_labels_are_unique(tmp_path):
+    """No collision → no hint → the diet costs nothing on an ordinary page."""
+    env = env_with(tmp_path, ax_reads=_reads(AX_TREE), page_text="hi")
+    ctx = ctx_for(env.auth.mint("v3"))
+    handle = await open_tab(env, ctx)
+
+    resp = await call(env, ctx, "snapshot", {"target": handle})
+    refs = resp["result"]["structuredContent"]["refs"]
+    assert refs and all("context" not in r for r in refs)
+    assert "(in " not in _content_text(resp)
+
+
+async def test_the_container_hint_is_capped(tmp_path):
+    """A hint is a disambiguator, not a transcript: it must not re-inflate the read."""
+    long_name = "Product card with a very verbose accessible name " * 3
+    tree = _ambiguous_shop()
+    tree[1]["name"]["value"] = long_name
+    tree[3]["name"]["value"] = long_name
+
+    env = env_with(tmp_path, ax_reads=_reads(tree), page_text="x")
+    ctx = ctx_for(env.auth.mint("v3"))
+    handle = await open_tab(env, ctx)
+
+    resp = await call(env, ctx, "snapshot", {"target": handle})
+    contexts = [r["context"] for r in resp["result"]["structuredContent"]["refs"]]
+    assert all(len(c) <= 80 and c.endswith('..."') for c in contexts), contexts
+
+
+# ── Step 2: Deterministic settle state machine & `until` unit tests ─────────
+
+async def test_settle_no_effect_short_circuits_at_t_first():
+    from comex_mcp.settle import FakeEffectFeed, run_two_stage_settle
+
+    feed = FakeEffectFeed(start_t=10.0)
+    out = await run_two_stage_settle(
+        feed, seq0=feed.current_seq(), t0=feed.now(), action_kinds=["click"]
+    )
+    assert out.status == "no_effect"
+    assert out.reason == "no_effect"
+    assert 490.0 <= out.waited_ms <= 520.0
+
+
+async def test_settle_type_debounce_caught_within_t_first():
+    from comex_mcp.settle import FakeEffectFeed, run_two_stage_settle
+
+    feed = FakeEffectFeed(start_t=0.0)
+    # Debounced search fires DOM update at 620ms (> 500ms click, < 700ms type T_first)
+    feed.schedule_event(0.620, "mutation", dirty=("n_results",))
+    out = await run_two_stage_settle(
+        feed, seq0=feed.current_seq(), t0=0.0, action_kinds=["type"]
+    )
+    assert out.status == "ok"
+    assert out.reason == "quiet"
+    assert 750.0 <= out.waited_ms <= 820.0
+
+
+async def test_settle_type_readback_confirms_without_mutation():
+    from comex_mcp.settle import FakeEffectFeed, run_two_stage_settle
+
+    feed = FakeEffectFeed(start_t=0.0)
+    raf_called = False
+
+    async def _readback():
+        return True
+
+    async def _raf():
+        nonlocal raf_called
+        raf_called = True
+
+    out = await run_two_stage_settle(
+        feed,
+        seq0=feed.current_seq(),
+        t0=0.0,
+        action_kinds=["type"],
+        value_readback_fn=_readback,
+        wait_raf_fn=_raf,
+    )
+    assert out.status == "ok"
+    assert out.first_effect_kind == "value_readback"
+    assert raf_called is True
+
+
+async def test_settle_hidden_tab_skips_raf_and_runs_sync_layout():
+    from comex_mcp.settle import FakeEffectFeed, run_two_stage_settle
+
+    feed = FakeEffectFeed(start_t=0.0)
+    feed.schedule_event(0.020, "mutation", dirty=("n_sync",))
+    calls = []
+
+    async def _sync_layout():
+        calls.append("layout")
+
+    async def _wait_raf():
+        calls.append("raf")
+
+    out = await run_two_stage_settle(
+        feed,
+        seq0=feed.current_seq(),
+        t0=0.0,
+        action_kinds=["click"],
+        hidden=True,
+        sync_layout_fn=_sync_layout,
+        wait_raf_fn=_wait_raf,
+    )
+    assert out.status == "ok"
+    assert calls == ["layout"]
+    assert out.waited_ms < 250.0
+
+
+async def test_settle_scroll_and_canvas_exempt_from_no_effect():
+    from comex_mcp.settle import FakeEffectFeed, run_two_stage_settle
+
+    feed1 = FakeEffectFeed(start_t=0.0)
+    out1 = await run_two_stage_settle(
+        feed1, seq0=feed1.current_seq(), t0=0.0, action_kinds=["scroll"]
+    )
+    assert out1.status == "ok"
+    assert out1.reason == "exempt"
+
+    feed2 = FakeEffectFeed(start_t=0.0)
+    polls = [0]
+
+    async def _canvas_changed():
+        polls[0] += 1
+        return polls[0] >= 2
+
+    out2 = await run_two_stage_settle(
+        feed2,
+        seq0=feed2.current_seq(),
+        t0=0.0,
+        action_kinds=["click"],
+        canvas_target=True,
+        canvas_changed_fn=_canvas_changed,
+    )
+    assert out2.status == "ok"
+    assert out2.first_effect_kind == "canvas"
+
+
+async def test_settle_busy_extends_and_cap_marks_unsettled_while_dialog_exits_fast():
+    from comex_mcp.settle import FakeEffectFeed, run_two_stage_settle
+
+    feed = FakeEffectFeed(start_t=0.0)
+    feed.schedule_event(0.010, "busy", meta={"node": "spinner", "active": True})
+    feed.schedule_event(0.400, "busy", meta={"node": "spinner", "active": False})
+    feed.schedule_event(0.405, "mutation", dirty=("content",))
+    out = await run_two_stage_settle(feed, seq0=0, t0=0.0, action_kinds=["click"])
+    assert out.status == "ok"
+    assert out.reason == "quiet"
+    assert out.unsettled is False
+    assert 520.0 <= out.waited_ms <= 620.0
+
+    # Endless busy hits 1500ms cap cleanly
+    feed_cap = FakeEffectFeed(start_t=0.0)
+    feed_cap.schedule_event(0.010, "busy", meta={"node": "spinner", "active": True})
+    out_cap = await run_two_stage_settle(feed_cap, seq0=0, t0=0.0, action_kinds=["click"])
+    assert out_cap.reason == "cap"
+    assert out_cap.unsettled is True
+
+    # JS dialog returns immediately without waiting
+    feed_dlg = FakeEffectFeed(start_t=0.0)
+    feed_dlg.schedule_event(0.025, "dialog", meta={"type": "confirm", "message": "Sure?", "handled": "dismissed"})
+    out_dlg = await run_two_stage_settle(feed_dlg, seq0=0, t0=0.0, action_kinds=["click"])
+    assert out_dlg.reason == "dialog"
+    assert out_dlg.dialog and out_dlg.dialog["type"] == "confirm"
+    assert out_dlg.waited_ms < 80.0
+
+
+async def test_periodic_noise_learns_ignores_tickers_guards_inputs_and_decays():
+    from comex_mcp.settle import FakeEffectFeed, PeriodicNoiseFilter, run_two_stage_settle
+
+    feed = FakeEffectFeed(start_t=0.0)
+    # Carousel mutates twice in 3s lookback; #inp gets typed twice (input event immunity!)
+    feed.push("mutation", t=1.0, dirty=("carousel",))
+    feed.push("mutation", t=2.0, dirty=("carousel",))
+    feed.push("input", t=1.2, dirty=("inp",))
+    feed.push("mutation", t=1.2, dirty=("inp",))
+    feed.push("input", t=1.8, dirty=("inp",))
+    feed.push("mutation", t=1.8, dirty=("inp",))
+
+    t0 = 2.5
+    seq0 = feed.current_seq()
+    # Ticker fires every 200ms after t0; real result lands once at 50ms.
+    for dt in (0.04, 0.24, 0.44, 0.64):
+        feed.schedule_event(t0 + dt, "mutation", dirty=("carousel",))
+    feed.schedule_event(t0 + 0.05, "mutation", dirty=("list",))
+    # Ignorable telemetry beacon shouldn't hold net_idle
+    feed.schedule_event(t0 + 0.06, "net_start", meta={"request_id": "b1", "resource_type": "Beacon"})
+    # Animation style-only change shouldn't count
+    feed.schedule_event(t0 + 0.30, "mutation", dirty=("btn",), meta={"style_only": True})
+
+    nf = PeriodicNoiseFilter()
+    out = await run_two_stage_settle(
+        feed, seq0=seq0, t0=t0, action_kinds=["click"], noise_filter=nf
+    )
+    assert out.status == "ok"
+    assert out.reason == "quiet"
+    assert "carousel" in nf.noisy_keys
+    assert "inp" not in nf.noisy_keys
+    assert out.waited_ms < 280.0
+
+    # Verify decay after >= 4s quiet
+    assert nf.is_noisy("carousel", now=2.5) is True
+    assert nf.is_noisy("carousel", now=6.6) is False
+
+
+async def test_adaptive_late_bind_catches_250ms_timer_and_exits_early_when_dead():
+    from comex_mcp.settle import FakeEffectFeed, adaptive_late_bind
+
+    # Case 1: 250ms async field (#f5) resolves cleanly well before 600ms cap
+    feed1 = FakeEffectFeed(start_t=0.0)
+    resolved = [False]
+
+    def _spawn():
+        resolved[0] = True
+        feed1.push("mutation", t=0.250, dirty=("f5",))
+
+    feed1.schedule(0.250, _spawn)
+
+    async def _resolve1():
+        return "#f5" if resolved[0] else None
+
+    target, waited = await adaptive_late_bind(_resolve1, feed1, seq0=0)
+    assert target == "#f5"
+    assert 240.0 <= waited <= 280.0
+
+    # Case 2: DOM mutated at 20ms then went quiet for 150ms -> exits early (~170-200ms), not 600ms
+    feed2 = FakeEffectFeed(start_t=0.0)
+    feed2.schedule_event(0.020, "mutation", dirty=("other",))
+
+    async def _never():
+        return None
+
+    target2, waited2 = await adaptive_late_bind(_never, feed2, seq0=0)
+    assert target2 is None
+    assert waited2 <= 250.0
+
+
+async def test_until_edge_triggered_fast_slow_side_and_navigation():
+    from comex_mcp.settle import FakeEffectFeed, wait_until
+
+    # 1. Fast bot (30ms, landed before wait_until starts): change vs base_pre minus acted -> 0ms match
+    feed_fast = FakeEffectFeed(start_t=0.160)
+    base_pre = {
+        "url": "https://game.test/async",
+        "page_text": "Your move · Bot played e7",  # stale earlier text!
+        "regions": {"@board": {"e2": {"text": "wP"}, "e4": {"text": "·"}, "c7": {"text": "bP"}, "c5": {"text": "·"}}},
+        "nodes": [{"role": "button", "name": "New Game"}],
+    }
+    now_fast = {
+        "url": "https://game.test/async",
+        "page_text": "Your move · Bot played e7",
+        "regions": {"@board": {"e2": {"text": "·"}, "e4": {"text": "wP"}, "c7": {"text": "·"}, "c5": {"text": "bP"}}},
+        "nodes": [{"role": "button", "name": "New Game"}],
+        "view": "<board>",
+    }
+
+    async def _cap_fast():
+        return now_fast
+
+    res_fast = await wait_until(
+        {"any_of": [{"label": "opp", "change": "@board"}], "timeout_ms": 3000, "stable": False},
+        feed=feed_fast,
+        seq0=0,
+        base_pre=base_pre,
+        capture_now_fn=_cap_fast,
+        acted_ids={"e2", "e4"},
+    )
+    assert res_fast.matched == "opp"
+    assert res_fast.waited_ms == 0.0
+    assert res_fast.heuristic is True
+    assert res_fast.delta and len(res_fast.delta["changed"]) == 2
+
+    # 2. Stale text in base_pre MUST NOT edge-trigger; waits until new text arrives at 1500ms
+    feed_slow = FakeEffectFeed(start_t=0.0)
+    state_slow = {
+        "url": "https://game.test/async",
+        "page_text": "Your move · Bot played e7",
+        "regions": {"@board": dict(base_pre["regions"]["@board"])},
+        "nodes": [],
+    }
+
+    def _bot_moves():
+        state_slow["page_text"] = "Checkmate"
+        feed_slow.push("mutation", t=1.500, dirty=("status",))
+
+    feed_slow.schedule(1.500, _bot_moves)
+
+    async def _cap_slow():
+        return state_slow
+
+    res_slow = await wait_until(
+        {
+            "any_of": [
+                {"label": "stale_old", "text": "Bot played e7"},  # already true in base_pre -> must ignore!
+                {"label": "over", "text": "/checkmate|game over/i"},
+            ],
+            "timeout_ms": 3000,
+            "stable": False,
+        },
+        feed=feed_slow,
+        seq0=0,
+        base_pre=base_pre,
+        capture_now_fn=_cap_slow,
+    )
+    assert res_slow.matched == "over"
+    assert 1490.0 <= res_slow.waited_ms <= 1760.0
+    assert res_slow.heuristic is False
+
+    # 3. Navigation: runs post_nav_settle_fn BEFORE matching; missing change region -> navigated=True
+    feed_nav = FakeEffectFeed(start_t=0.0)
+    feed_nav.push("nav", t=0.050)
+    post_settled = [False]
+
+    async def _post_nav_settle():
+        post_settled[0] = True
+
+    async def _cap_nav():
+        assert post_settled[0] is True, "must settle new doc before evaluating predicates"
+        return {"url": "https://game.test/done", "page_text": "Complete", "regions": {}, "nodes": []}
+
+    res_nav = await wait_until(
+        {"any_of": [{"label": "opp", "change": "@board"}], "timeout_ms": 3000, "stable": False},
+        feed=feed_nav,
+        seq0=0,
+        base_pre=base_pre,
+        capture_now_fn=_cap_nav,
+        post_nav_settle_fn=_post_nav_settle,
+    )
+    assert res_nav.navigated is True
+    assert res_nav.timed_out is False
+
+
+def test_compute_delta_tracks_value_state_bounds_gt_8px_and_priority():
+    from comex_mcp.adapters import _compute_delta
+    from comex_mcp.refs import RefEntry, SnapshotState
+
+    b = SnapshotState(
+        generation="g1",
+        entries={
+            "e1": RefEntry(ref="e1", backend_node_id=10, role="textbox", name="Search", value="", bounds=(10, 10, 200, 30)),
+            "e2": RefEntry(ref="e2", backend_node_id=11, role="checkbox", name="Agree", state=None, bounds=(10, 50, 16, 16)),
+            "e3": RefEntry(ref="e3", backend_node_id=12, role="button", name="SmallMove", bounds=(10, 80, 80, 30)),
+            "e4": RefEntry(ref="e4", backend_node_id=13, role="button", name="BigMove", bounds=(10, 120, 80, 30)),
+        },
+        order=["e1", "e2", "e3", "e4"],
+    )
+    a = SnapshotState(
+        generation="g2",
+        entries={
+            "e1": RefEntry(ref="e1", backend_node_id=10, role="textbox", name="Search", value="hello", bounds=(10, 10, 200, 30)),
+            "e2": RefEntry(ref="e2", backend_node_id=11, role="checkbox", name="Agree", state={"checked": True}, bounds=(10, 50, 16, 16)),
+            "e3": RefEntry(ref="e3", backend_node_id=12, role="button", name="SmallMove", bounds=(15, 84, 80, 30)),  # <= 8px: ignored
+            "e4": RefEntry(ref="e4", backend_node_id=13, role="button", name="BigMove", bounds=(10, 135, 80, 30)),   # 15px > 8px: reported
+            "e5": RefEntry(ref="e5", backend_node_id=14, role="dialog", name="Confirm"),
+            "e6": RefEntry(ref="e6", backend_node_id=15, role="button", name="Extra"),
+        },
+        order=["e6", "e1", "e2", "e3", "e4", "e5"],
+    )
+    delta = _compute_delta(b, a, limit=20)
+    changed_refs = [c["ref"] for c in delta["changed_nodes"]]
+    assert "e1" in changed_refs
+    assert "e2" in changed_refs
+    assert "e4" in changed_refs
+    assert "e3" not in changed_refs, "<=8px layout jitter should be ignored"
+    # Dialog should rank ahead of ordinary button in added_nodes
+    assert [n["role"] for n in delta["added_nodes"]] == ["dialog", "button"]
+
+
+async def test_run_returns_step_statuses_and_final_view(tmp_path):
+    """`run()` surfaces step status lines plus the final-state view so callers skip follow-up snapshots."""
+    env, ctx, handle = await primed(tmp_path, page_changed=True, click_tree=AX_TREE + [_NEW_LINK])
+    resp = await call(env, ctx, "run", {
+        "target": handle,
+        "steps": [
+            {"op": "snapshot"},
+            {"op": "act", "actions": [{"op": "click", "ref": "e1"}]},
+        ],
+    })
+    assert "error" not in resp
+    txt = resp["result"]["content"][0]["text"]
+    assert "[0] snapshot: ok" in txt
+    assert "[1] act: ok" in txt
+    assert "delta:" in txt
+    assert "COMEX view" in txt
+
+
+async def test_run_failure_returns_failed_step_and_state_at_point(tmp_path):
+    """When `run()` stops on a mid-chain error, content includes prior steps, failed step, and current view."""
+    env = env_with(tmp_path)
+    ctx = ctx_for(env.auth.mint("x"))
+    handle = await open_tab(env, ctx)
+    resp = await call(env, ctx, "run", {
+        "target": handle,
+        "steps": [
+            {"op": "snapshot"},
+            {"op": "act", "actions": [{"op": "click", "ref": "e999"}]},
+        ],
+    })
+    assert "error" not in resp
+    txt = resp["result"]["content"][0]["text"]
+    assert "run failed at step 1 (act): [STALE_REF]" in txt
+    assert "[0] snapshot: ok" in txt
+    assert "[1] act: FAIL [STALE_REF]" in txt
+    assert 'button "Submit"' in txt
+
+
+def test_run_text_truncation_includes_snapshot_pointer(tmp_path):
+    from comex_mcp.refs import RefEntry, SnapshotState
+    env = env_with(tmp_path)
+    entries = {
+        f"e{i}": RefEntry(ref=f"e{i}", backend_node_id=i, role="button", name=f"Action item button number {i} " + ("x" * 90))
+        for i in range(1, 51)
+    }
+    big_state = SnapshotState(
+        generation="g1",
+        url="https://big.test/",
+        page_text="y" * 3000,
+        entries=entries,
+        order=[f"e{i}" for i in range(1, 51)],
+    )
+    out = env.adapters._run_text_blocks(
+        {"ok": True, "verification": "confirmed", "untrusted": False},
+        [{"index": 0, "op": "act", "result": {"status": "ok", "verification": "confirmed"}}],
+        big_state,
+    )[0]
+    assert len(out) <= 6500
+    assert "truncated; call snapshot(scope=" in out
+
+
+async def test_legacy_settle_flag_bypasses_two_stage_settle(tmp_path, monkeypatch):
+    """`COMEX_MCP_SETTLE_MODE=legacy` keeps the old _SETTLE_JS path callable for A/B benchmarking."""
+    from comex_mcp.settle import FakeEffectFeed
+    monkeypatch.setenv("COMEX_MCP_SETTLE_MODE", "legacy")
+    env, ctx, handle = await primed(tmp_path, page_changed=True, click_tree=AX_TREE + [_NEW_LINK])
+    env.service.effect_feed = FakeEffectFeed()
+    resp = await call(env, ctx, "act", {
+        "target": handle,
+        "actions": [{"op": "click", "ref": "e1"}],
+    })
+    sc = resp["result"]["structuredContent"]
+    assert "settle" not in sc, "legacy mode must bypass two-stage settle metadata"
+    assert sc["verification"] == "confirmed"
+
+
+def test_noise_filter_resets_on_top_level_frame_navigation():
+    from nervous.cdp_session import TabSessionContext
+
+    class _DummyCdp:
+        async def send(self, *_a, **_k):
+            return {}
+
+    ctx = TabSessionContext(tab_id="t1", target_id="tgt1", cdp_client=_DummyCdp())
+    nf = ctx.effect_feed.noise_filter
+    nf.observe_mutation("n1", 1.0)
+    nf.observe_mutation("n1", 1.5)
+    assert nf.is_noisy("n1", 2.0) is True
+    ctx.on_cdp_notification("Page.frameNavigated", {"frame": {"id": "main", "url": "https://next.test/"}})
+    assert nf.is_noisy("n1", 2.1) is False
+
+
+async def test_tab_close_cleans_up_cdp_session_for_worker(tmp_path, monkeypatch):
+    import nervous.cdp_session as cdp_mod
+    cleaned = []
+
+    async def _fake_cleanup(wid):
+        cleaned.append(wid)
+
+    monkeypatch.setattr(cdp_mod, "cleanup_worker_sessions", _fake_cleanup)
+    env = env_with(tmp_path)
+    ctx = ctx_for(env.auth.mint("x"))
+    handle = await open_tab(env, ctx)
+    resp = await call(env, ctx, "tab", {"target": handle, "action": "close"})
+    assert "error" not in resp
+    assert len(cleaned) == 1
+
+
+
+
+
+

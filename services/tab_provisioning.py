@@ -151,3 +151,69 @@ async def bring_tab_to_front(tab_id: str, cdp_base_url: str) -> None:
     except Exception as e:
         logger.warning(f"Could not bring tab '{tab_id}' to the front: {e}")
 
+
+def _browser_ws_url(cdp_base_url: str) -> Optional[str]:
+    try:
+        with urllib.request.urlopen(f"{cdp_base_url}/json/version", timeout=3) as resp:
+            info = json.loads(resp.read().decode())
+        ws_url = info.get("webSocketDebuggerUrl")
+        return str(ws_url) if ws_url else None
+    except Exception:
+        return None
+
+
+async def close_agent_tab(
+    tab_id: str,
+    target_id: Optional[str] = None,
+    cdp_base_url: str = "http://127.0.0.1:9222",
+) -> bool:
+    """Close an agent tab cleanly in both Electron's tab_manager and CDP. Best-effort; never raises."""
+    if not tab_id:
+        return False
+    closed = False
+    resolved_target = target_id
+    try:
+        ui_ws = _find_ui_target_ws(cdp_base_url)
+        if ui_ws:
+            if not resolved_target:
+                try:
+                    info = await _evaluate_in_ui(
+                        ui_ws,
+                        "window.nexusNative.tabs.getTabInfo({})".format(json.dumps(tab_id)),
+                    )
+                    if isinstance(info, dict) and info.get("targetId"):
+                        resolved_target = str(info["targetId"])
+                except Exception:
+                    pass
+            try:
+                res = await _evaluate_in_ui(
+                    ui_ws,
+                    "window.nexusNative.browser.command({})".format(
+                        json.dumps({"type": "close-tab", "tabId": tab_id})
+                    ),
+                )
+                if res is not False:
+                    closed = True
+            except Exception as e:
+                logger.warning(f"Could not close tab '{tab_id}' via Electron UI: {e}")
+    except Exception as e:
+        logger.warning(f"close_agent_tab UI lookup failed for '{tab_id}': {e}")
+
+    if resolved_target:
+        try:
+            still_present = any(t.get("id") == resolved_target for t in _list_cdp_targets(cdp_base_url))
+            if still_present:
+                bws = _browser_ws_url(cdp_base_url)
+                if bws:
+                    async with websockets.connect(bws, open_timeout=1.5, close_timeout=1.0) as bsock:
+                        await bsock.send(json.dumps({
+                            "id": 1,
+                            "method": "Target.closeTarget",
+                            "params": {"targetId": resolved_target},
+                        }))
+                        await asyncio.wait_for(bsock.recv(), timeout=1.5)
+                    closed = True
+        except Exception as e:
+            logger.warning(f"CDP Target.closeTarget fallback failed for '{resolved_target}': {e}")
+    return closed
+

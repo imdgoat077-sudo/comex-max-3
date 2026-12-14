@@ -38,6 +38,7 @@ from nervous.action_policy import (
     TabLease,
     get_lease_registry,
     get_target_registry,
+    validate_harness_script_safety,
     validate_navigation_url,
     validate_worker_tab_authorization,
 )
@@ -52,6 +53,7 @@ from nervous.page_io import (
     capture_screenshot,
     cdp_call,
     describe_point,
+    diagnose_action_failure,
     evaluate_readonly,
     evaluate_script,
     measure_viewport,
@@ -207,6 +209,10 @@ MAX_MEMORY_RESULTS: int = 100
 MAX_ARTIFACT_CHUNK_SIZE: int = 16_000
 MAX_ARTIFACT_CONTENT_SIZE: int = 500_000
 SETTLEMENT_GRACE_PERIOD_S: float = 3.0
+
+# Browser programs (WO-5): the sandboxed `program` capability is capped at 30 s of wall clock and is always
+# clamped to the task's own remaining deadline as well. See ComexToolService.program.
+MAX_PROGRAM_WALL_S: float = 30.0
 
 # Phase 2.1C Memory Constants
 VALID_MEMORY_DOMAINS: frozenset[str] = frozenset({
@@ -1330,6 +1336,139 @@ def _format_and_bound_context(
     return final_context_text, final_items, truncated, omitted_count, final_payload_chars
 
 
+async def _fetch_electron_view_info(session: Any) -> Optional[Dict[str, Any]]:
+    """Best-effort lookup of live Electron WebContentsView bounds/visibility/attachment."""
+    tab_id = str(getattr(session, "tab_id", "") or "").strip()
+    if not tab_id or tab_id in PROHIBITED_FOREGROUND_ALIASES or tab_id.startswith("fg-"):
+        return None
+    cdp_url = getattr(getattr(session, "cdp", None), "cdp_base_url", None) or os.getenv("COMEX_CDP_URL", "http://127.0.0.1:9222")
+    try:
+        from services.tab_provisioning import describe_tab
+        info = await asyncio.wait_for(describe_tab(tab_id, cdp_url), timeout=0.6)
+        return info if isinstance(info, dict) and isinstance(info.get("bounds"), dict) else None
+    except Exception:
+        return None
+
+
+async def _measure_session_viewport(session: Any) -> Dict[str, Any]:
+    """Measure viewport on session.cdp, cross-checking Electron WebContentsView metadata with identity check."""
+    elec = await _fetch_electron_view_info(session)
+    return await measure_viewport(
+        session.cdp,
+        electron_view=elec,
+        expected_target_id=getattr(session, "target_id", None),
+        expected_tab_id=getattr(session, "tab_id", None),
+    )
+
+
+async def _enforce_pointer_viewport(session: Any, action_desc: str) -> None:
+    """
+    Enforce physical viewport permission for pointer-coordinate actions (including click(selector),
+    which dispatches Input.dispatchMouseEvent at resolved (x, y) coordinates via SelectorClickExecutor).
+    Skips gracefully on unit-test MagicMock sessions that lack real CDP viewport dicts.
+    """
+    cdp = getattr(session, "cdp", None)
+    if cdp is None or not hasattr(cdp, "send"):
+        return
+    try:
+        vp = await _measure_session_viewport(session)
+    except Exception:
+        return
+    if isinstance(vp, dict) and "input_permitted" in vp:
+        _require_physical_viewport(vp, action_desc)
+
+
+async def _safe_failure_diagnostic(session: Any, *, selector: str = "", x: Optional[float] = None, y: Optional[float] = None) -> Optional[Dict[str, Any]]:
+    """Run zero-vision failure diagnostics on an already-authorized session without altering errors."""
+    diag: Optional[Dict[str, Any]] = None
+    cdp = getattr(session, "cdp", None)
+    if cdp is not None and hasattr(cdp, "send"):
+        try:
+            res = await asyncio.wait_for(diagnose_action_failure(cdp, selector=selector, x=x, y=y), timeout=1.0)
+            if isinstance(res, dict):
+                diag = res
+        except Exception:
+            diag = None
+    get_xhr = getattr(session, "get_recent_failed_xhr", None)
+    if callable(get_xhr):
+        try:
+            failed_xhrs = get_xhr(max_age_s=15.0)
+            if isinstance(failed_xhrs, list) and failed_xhrs:
+                if diag is None:
+                    diag = {}
+                diag["recent_failed_xhr"] = failed_xhrs
+        except Exception:
+            pass
+    return diag
+
+
+def _attach_failed_xhr_evidence(session: Any, evidence: Optional[Dict[str, Any]], diag: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+    """Attach passive recent_failed_xhr into ToolResult.evidence on failure paths only."""
+    xhrs = diag.get("recent_failed_xhr") if isinstance(diag, dict) else None
+    if not xhrs:
+        get_xhr = getattr(session, "get_recent_failed_xhr", None)
+        if callable(get_xhr):
+            try:
+                xhrs = get_xhr(max_age_s=15.0)
+            except Exception:
+                xhrs = None
+    if isinstance(xhrs, list) and xhrs:
+        ev = dict(evidence) if isinstance(evidence, dict) else {}
+        ev["recent_failed_xhr"] = xhrs
+        return ev
+    return evidence
+
+
+def _ref_num_from_selector(selector: Optional[str]) -> Optional[int]:
+    m = re.match(r'^\[data-comex-ref="(\d+)"\]$', str(selector or "").strip())
+    return int(m.group(1)) if m else None
+
+
+def _is_stale_ref_exc(exc: BaseException) -> bool:
+    msg = str(exc or "").lower()
+    return any(tok in msg for tok in (
+        "no node with given id",
+        "could not find node",
+        "node is detached",
+        "not attached to the dom",
+        "stale",
+        "cannot find context with specified id",
+        "does not belong to the document",
+        "could not resolve vspc backendnodeid",
+    ))
+
+
+async def _recent_completed_downloads_since(since_ms: int) -> List[Dict[str, Any]]:
+    """Best-effort fast lookup of newly completed Electron downloads since since_ms."""
+    ctrl_path = os.path.expanduser("~/.comex/electron_control.json")
+    has_ctrl = bool(os.environ.get("COMEX_DOWNLOADS_URL") or os.path.exists(ctrl_path))
+    if not has_ctrl:
+        return []
+    try:
+        from services.harness_helpers import recent_downloads
+        items = await asyncio.wait_for(asyncio.to_thread(recent_downloads, limit=5, wait_s=0.0, timeout_s=0.15), timeout=0.25)
+        return [
+            d for d in (items or [])
+            if isinstance(d, dict)
+            and d.get("state") == "completed"
+            and int(d.get("completed_at_ms") or 0) >= (since_ms - 500)
+        ]
+    except Exception:
+        return []
+
+
+def _require_physical_viewport(vp: Dict[str, Any], action_desc: str) -> None:
+    """Enforce physical viewport permission for coordinate-based pointer/wheel actions."""
+    default_ok = float(vp.get("width", 0.0) or 0.0) > 0.0 and float(vp.get("height", 0.0) or 0.0) > 0.0
+    if not vp.get("input_permitted", default_ok):
+        raise PageIOError(
+            "out_of_bounds",
+            f"Cannot perform coordinate {action_desc}: physical viewport is {vp.get('physical_width', 0.0):.0f}x"
+            f"{vp.get('physical_height', 0.0):.0f} (provenance={vp.get('provenance', 'unknown')}, "
+            f"synthetic_override={bool(vp.get('synthetic_override'))}). Use selector-based actions or activate the tab.",
+        )
+
+
 class ComexToolService:
     """
     Authoritative, typed in-process service boundary for Comex browser actions
@@ -1770,6 +1909,19 @@ class ComexToolService:
                 retryable=False,
             )
 
+        # Lease-bound fallback ONLY after authoritative lease validation succeeds:
+        # if target_tab is 'active_tab' and the validated lease already binds a concrete non-alias tab_id,
+        # resolve using that bound tab_id instead of failing on an unresolved 'active_tab' alias.
+        resolved_target_tab = target_tab
+        if resolved_target_tab == "active_tab":
+            for _cand in (getattr(lease, "tab_id", None), getattr(context.lease, "tab_id", None)):
+                _cand_s = str(_cand or "").strip()
+                if _cand_s and _cand_s.lower() not in PROHIBITED_FOREGROUND_ALIASES:
+                    resolved_target_tab = _cand_s
+                    if not getattr(lease, "canonical_target_id", None) and getattr(context.lease, "canonical_target_id", None):
+                        lease.canonical_target_id = context.lease.canonical_target_id
+                    break
+
         # Authoritatively resolve physical target endpoint within deadline/cancellation bounds
         is_sync_resolver = (
             self._target_resolver is not None
@@ -1778,7 +1930,7 @@ class ComexToolService:
         try:
             target_id, ws_url, err = await self._run_with_context(
                 context,
-                self._resolve_target(lease, target_tab, context.is_single_agent),
+                self._resolve_target(lease, resolved_target_tab, context.is_single_agent),
             )
         except asyncio.CancelledError:
             if context.is_cancelled():
@@ -1902,7 +2054,7 @@ class ComexToolService:
                 # Offload synchronous session resolver to worker thread to avoid blocking the event loop
                 raw_session = await self._run_with_context(
                     context,
-                    asyncio.to_thread(self._session_resolver, target_tab, ws_url, worker_id=context.worker_id),
+                    asyncio.to_thread(self._session_resolver, resolved_target_tab, ws_url, worker_id=context.worker_id),
                 )
                 if asyncio.iscoroutine(raw_session):
                     session = await self._run_with_context(context, raw_session)
@@ -1911,7 +2063,7 @@ class ComexToolService:
             else:
                 session = await self._run_with_context(
                     context,
-                    self._session_resolver(target_tab, ws_url, worker_id=context.worker_id),
+                    self._session_resolver(resolved_target_tab, ws_url, worker_id=context.worker_id),
                 )
             if session is None:
                 return None, ToolResult.fail(
@@ -2062,13 +2214,32 @@ class ComexToolService:
         context: ToolExecutionContext,
     ) -> Any:
         context.check_active()
-        binding = await session.resolve_and_bind(selector.strip())
+        clean_sel = selector.strip()
+        ref_num = _ref_num_from_selector(clean_sel)
+        if hasattr(session, "_last_action_ref_healed"):
+            session._last_action_ref_healed = False
+        binding = await session.resolve_and_bind(clean_sel)
+        healed = bool(ref_num is not None and getattr(session, "_last_healed_ref_id", None) == ref_num)
         if hasattr(session, "tracker") and not session.tracker.state.is_target_subtree_quiet:
             await asyncio.sleep(0.085)
         auth_res = self._revalidate_locked_authority(context, "click", stage="mutation_boundary")
         if auth_res is not None:
             return auth_res
-        return await session.gate.async_attempt("click", binding=binding)
+        try:
+            gate_res = await session.gate.async_attempt("click", binding=binding)
+        except Exception as exc:
+            if ref_num is not None and _is_stale_ref_exc(exc) and hasattr(session, "heal_vspc_ref"):
+                healed_entry = await session.heal_vspc_ref(ref_num)
+                if healed_entry is None:
+                    raise
+                binding = await session.resolve_and_bind(clean_sel)
+                gate_res = await session.gate.async_attempt("click", binding=binding)
+                healed = True
+            else:
+                raise
+        if hasattr(session, "_last_action_ref_healed"):
+            session._last_action_ref_healed = healed
+        return gate_res
 
     async def _execute_type_unlocked(
         self,
@@ -2080,28 +2251,70 @@ class ComexToolService:
         submit: bool = False,
     ) -> Any:
         context.check_active()
-        binding = await session.resolve_and_bind(selector.strip())
+        clean_sel = selector.strip()
+        ref_num = _ref_num_from_selector(clean_sel)
+        if hasattr(session, "_last_action_ref_healed"):
+            session._last_action_ref_healed = False
+        binding = await session.resolve_and_bind(clean_sel)
+        healed = bool(ref_num is not None and getattr(session, "_last_healed_ref_id", None) == ref_num)
         if hasattr(session, "tracker") and not session.tracker.state.is_target_subtree_quiet:
             await asyncio.sleep(0.085)
         auth_res = self._revalidate_locked_authority(context, "type", stage="mutation_boundary")
         if auth_res is not None:
             return auth_res
         kwargs = {"press_enter": True} if submit else {}
-        return await session.gate.async_attempt(
-            "type", binding=binding, text=text, clear_first=clear_first, **kwargs
-        )
+        try:
+            gate_res = await session.gate.async_attempt(
+                "type", binding=binding, text=text, clear_first=clear_first, **kwargs
+            )
+        except Exception as exc:
+            if ref_num is not None and _is_stale_ref_exc(exc) and hasattr(session, "heal_vspc_ref"):
+                healed_entry = await session.heal_vspc_ref(ref_num)
+                if healed_entry is None:
+                    raise
+                binding = await session.resolve_and_bind(clean_sel)
+                gate_res = await session.gate.async_attempt(
+                    "type", binding=binding, text=text, clear_first=clear_first, **kwargs
+                )
+                healed = True
+            else:
+                raise
+        if hasattr(session, "_last_action_ref_healed"):
+            session._last_action_ref_healed = healed
+        return gate_res
 
     async def _execute_inspect_unlocked(
         self,
         session: Any,
         eff_max_elements: int,
         context: ToolExecutionContext,
+        *,
+        prompt_view: bool = False,
+        delta: bool = False,
     ) -> Any:
         context.check_active()
         auth_res = self._revalidate_locked_authority(context, "inspect", stage="mutation_boundary")
         if auth_res is not None:
             return auth_res
-        raw_data = await session.inspect_elements(max_elements=eff_max_elements)
+        if prompt_view:
+            try:
+                raw_data = await session.inspect_elements(
+                    max_elements=eff_max_elements,
+                    include_offscreen=False,
+                    prompt_prioritized=True,
+                    delta=delta,
+                )
+            except TypeError:
+                try:
+                    raw_data = await session.inspect_elements(
+                        max_elements=eff_max_elements,
+                        include_offscreen=False,
+                        prompt_prioritized=True,
+                    )
+                except TypeError:
+                    raw_data = await session.inspect_elements(max_elements=eff_max_elements)
+        else:
+            raw_data = await session.inspect_elements(max_elements=eff_max_elements)
         data = raw_data
         if isinstance(data, dict):
             if "elements" in data and isinstance(data["elements"], list):
@@ -2135,7 +2348,14 @@ class ComexToolService:
             data = data[:eff_max_chars]
         return data
 
-    async def inspect(self, context: ToolExecutionContext, max_elements: int = 50) -> ToolResult:
+    async def inspect(
+        self,
+        context: ToolExecutionContext,
+        max_elements: int = 50,
+        *,
+        prompt_view: bool = False,
+        delta: bool = False,
+    ) -> ToolResult:
         """
         Read-only inspection of interactive elements on the target tab.
         Phase 2.1B: Serialized per-tab via session.action_lock.
@@ -2158,7 +2378,13 @@ class ComexToolService:
                 auth_res = self._revalidate_locked_authority(context, "inspect")
                 if auth_res is not None:
                     return auth_res
-                return await self._execute_inspect_unlocked(session, eff_max_elements, context)
+                return await self._execute_inspect_unlocked(
+                    session,
+                    eff_max_elements,
+                    context,
+                    prompt_view=prompt_view,
+                    delta=delta,
+                )
 
         try:
             res_or_data = await self._run_with_context(context, _do_inspect())
@@ -2440,6 +2666,7 @@ class ComexToolService:
             return err_res
 
         before: Dict[str, Any] = {}
+        action_t0_ms = int(time.time() * 1000)
 
         async def _do_click() -> Any:
             async with session.action_lock:
@@ -2447,6 +2674,7 @@ class ComexToolService:
                 if auth_res is not None:
                     return auth_res
                 before["fingerprint"] = await self._page_fingerprint(session)
+                await _enforce_pointer_viewport(session, "click")
                 return await self._execute_click_unlocked(session, selector, context)
 
         try:
@@ -2459,23 +2687,34 @@ class ComexToolService:
                 data = _with_dialog(session, gate_res.execution_result)
                 if gate_res.executed and isinstance(data, dict):
                     await self._report_page_change(session, before.get("fingerprint"), data)
+                    dl = await _recent_completed_downloads_since(action_t0_ms)
+                    if dl:
+                        data["completed_downloads"] = dl
+                ev: Dict[str, Any] = {
+                    "rule": getattr(gate_res.decision, "rule_name", "ALLOW"),
+                    "handler_invoked": gate_res.handler_invoked,
+                }
+                if getattr(session, "_last_action_ref_healed", False):
+                    ev["ref_healed"] = True
                 return ToolResult.ok(
                     data=data,
-                    evidence={
-                        "rule": getattr(gate_res.decision, "rule_name", "ALLOW"),
-                        "handler_invoked": gate_res.handler_invoked,
-                    },
+                    evidence=ev,
                     duration_ms=dur_ms,
                 )
             else:
                 rule = getattr(gate_res.decision, "rule_name", "BLOCKED")
                 reason = getattr(gate_res.decision, "reason", "Action blocked by actuator gate")
+                ev = {"rule": rule, "reason": reason}
+                diag = await _safe_failure_diagnostic(session, selector=selector)
+                if diag:
+                    ev["failure_diagnostic"] = diag
+                ev = _attach_failed_xhr_evidence(session, ev, diag) or ev
                 return ToolResult.fail(
                     ToolErrorCode.ACTION_BLOCKED,
                     f"Click blocked by nervous system: {rule} ({reason}).",
                     retryable=False,
                     duration_ms=dur_ms,
-                    evidence={"rule": rule, "reason": reason},
+                    evidence=ev,
                 )
         except asyncio.CancelledError:
             if context.is_cancelled():
@@ -2486,6 +2725,12 @@ class ComexToolService:
                     duration_ms=int((time.monotonic() - t0) * 1000),
                 )
             raise
+        except PageIOError as pe:
+            pre_dispatch = pe.code in ("validation", "blocked", "navigating", "out_of_bounds", "not_found", "side_effect")
+            code = ToolErrorCode.ACTION_BLOCKED if pe.code in ("blocked", "navigating", "out_of_bounds") else (
+                ToolErrorCode.VALIDATION_ERROR if pe.code == "validation" else ToolErrorCode.OPERATION_FAILED)
+            return ToolResult.fail(code, str(pe), evidence={"action_dispatched": not pre_dispatch and a in INPUT_SEQUENCE_ACTIONS,
+                                                            "page_io_code": pe.code})
         except TimeoutError as te:
             return ToolResult.fail(
                 ToolErrorCode.DEADLINE_EXCEEDED,
@@ -2495,11 +2740,15 @@ class ComexToolService:
             )
         except Exception as e:
             logger.error(f"Error in click: {e}")
+            diag = await _safe_failure_diagnostic(session, selector=selector)
+            ev = {"failure_diagnostic": diag} if diag else None
+            ev = _attach_failed_xhr_evidence(session, ev, diag)
             return ToolResult.fail(
                 ToolErrorCode.OPERATION_FAILED,
                 f"Error clicking selector '{selector}': {e}",
                 retryable=False,
                 duration_ms=int((time.monotonic() - t0) * 1000),
+                evidence=ev,
             )
 
     async def type(
@@ -2568,20 +2817,28 @@ class ComexToolService:
             gate_res = res_or_gate
             dur_ms = int((time.monotonic() - t0) * 1000)
             if gate_res.executed:
+                ev_t: Dict[str, Any] = {"rule": getattr(gate_res.decision, "rule_name", "ALLOW")}
+                if getattr(session, "_last_action_ref_healed", False):
+                    ev_t["ref_healed"] = True
                 return ToolResult.ok(
                     data=_with_dialog(session, gate_res.execution_result),
-                    evidence={"rule": getattr(gate_res.decision, "rule_name", "ALLOW")},
+                    evidence=ev_t,
                     duration_ms=dur_ms,
                 )
             else:
                 rule = getattr(gate_res.decision, "rule_name", "BLOCKED")
                 reason = getattr(gate_res.decision, "reason", "Typing blocked by actuator gate")
+                ev = {"rule": rule, "reason": reason}
+                diag = await _safe_failure_diagnostic(session, selector=selector)
+                if diag:
+                    ev["failure_diagnostic"] = diag
+                ev = _attach_failed_xhr_evidence(session, ev, diag) or ev
                 return ToolResult.fail(
                     ToolErrorCode.ACTION_BLOCKED,
                     f"Typing blocked by nervous system: {rule} ({reason}).",
                     retryable=False,
                     duration_ms=dur_ms,
-                    evidence={"rule": rule, "reason": reason},
+                    evidence=ev,
                 )
         except asyncio.CancelledError:
             if context.is_cancelled():
@@ -2601,11 +2858,15 @@ class ComexToolService:
             )
         except Exception as e:
             logger.error(f"Error in type: {e}")
+            diag = await _safe_failure_diagnostic(session, selector=selector)
+            ev = {"failure_diagnostic": diag} if diag else None
+            ev = _attach_failed_xhr_evidence(session, ev, diag)
             return ToolResult.fail(
                 ToolErrorCode.OPERATION_FAILED,
                 f"Error typing into selector '{selector}': {e}",
                 retryable=False,
                 duration_ms=int((time.monotonic() - t0) * 1000),
+                evidence=ev,
             )
 
     # -------------------------------------------------------------------------
@@ -2933,21 +3194,29 @@ class ComexToolService:
             if isinstance(gate_res, ToolResult):
                 return gate_res
             if gate_res.executed or gate_res.handler_invoked:
+                ev_c: Dict[str, Any] = {
+                    "rule": getattr(gate_res.decision, "rule_name", "ALLOW"),
+                    "handler_invoked": gate_res.handler_invoked,
+                    "action_dispatched": True,
+                }
+                if getattr(session, "_last_action_ref_healed", False):
+                    ev_c["ref_healed"] = True
                 return ToolResult.ok(
                     data=_with_dialog(session, gate_res.execution_result),
-                    evidence={
-                        "rule": getattr(gate_res.decision, "rule_name", "ALLOW"),
-                        "handler_invoked": gate_res.handler_invoked,
-                        "action_dispatched": True,
-                    },
+                    evidence=ev_c,
                 )
             else:
                 rule = getattr(gate_res.decision, "rule_name", "BLOCKED")
                 reason = getattr(gate_res.decision, "reason", "Action blocked by actuator gate")
+                ev = {"rule": rule, "reason": reason, "action_dispatched": False}
+                diag = await _safe_failure_diagnostic(session, selector=selector)
+                if diag:
+                    ev["failure_diagnostic"] = diag
+                ev = _attach_failed_xhr_evidence(session, ev, diag) or ev
                 return ToolResult.fail(
                     ToolErrorCode.ACTION_BLOCKED,
                     f"Click blocked by nervous system: {rule} ({reason}).",
-                    evidence={"rule": rule, "reason": reason, "action_dispatched": False},
+                    evidence=ev,
                 )
 
         elif step.action == "type":
@@ -2958,17 +3227,25 @@ class ComexToolService:
             if isinstance(gate_res, ToolResult):
                 return gate_res
             if gate_res.executed:
+                ev_t: Dict[str, Any] = {"rule": getattr(gate_res.decision, "rule_name", "ALLOW"), "action_dispatched": True}
+                if getattr(session, "_last_action_ref_healed", False):
+                    ev_t["ref_healed"] = True
                 return ToolResult.ok(
                     data=_with_dialog(session, gate_res.execution_result),
-                    evidence={"rule": getattr(gate_res.decision, "rule_name", "ALLOW"), "action_dispatched": True},
+                    evidence=ev_t,
                 )
             else:
                 rule = getattr(gate_res.decision, "rule_name", "BLOCKED")
                 reason = getattr(gate_res.decision, "reason", "Typing blocked by actuator gate")
+                ev = {"rule": rule, "reason": reason, "action_dispatched": False}
+                diag = await _safe_failure_diagnostic(session, selector=selector)
+                if diag:
+                    ev["failure_diagnostic"] = diag
+                ev = _attach_failed_xhr_evidence(session, ev, diag) or ev
                 return ToolResult.fail(
                     ToolErrorCode.ACTION_BLOCKED,
                     f"Typing blocked by nervous system: {rule} ({reason}).",
-                    evidence={"rule": rule, "reason": reason, "action_dispatched": False},
+                    evidence=ev,
                 )
 
         elif step.action == "inspect":
@@ -3009,18 +3286,20 @@ class ComexToolService:
             if a == "keys":
                 data = await pio_press_keys(session.cdp, plan_keys(list(step.keys), step.text))
             elif a == "select":
-                data = await pio_select_option(session.cdp, step.selector or "", step.value or "")
+                data = await self._select_option_unlocked(session, step.selector or "", step.value or "")
             elif a == "scroll":
                 if step.selector:
                     data = await pio_scroll_into_view(session.cdp, step.selector)
                 else:
-                    vp = await measure_viewport(session.cdp)
+                    vp = await _measure_session_viewport(session)
+                    _require_physical_viewport(vp, "scroll")
                     px = vp["width"] / 2 if step.x is None else step.x
                     py = vp["height"] / 2 if step.y is None else step.y
                     dy = (-100000.0 if step.scroll_to == "top" else 100000.0) if step.scroll_to else step.delta_y
                     data = await pio_scroll_wheel(session.cdp, px, py, step.delta_x, dy)
             else:  # pointer family
-                vp = await measure_viewport(session.cdp)
+                vp = await _measure_session_viewport(session)
+                _require_physical_viewport(vp, f"pointer '{a}'")
                 pts = [(step.x, step.y)] + ([(step.to_x, step.to_y)] if a == "drag" else [])
                 for (cx, cy) in pts:
                     if not in_viewport(cx, cy, vp["width"], vp["height"]):
@@ -3039,8 +3318,17 @@ class ComexToolService:
             pre_dispatch = pe.code in ("validation", "blocked", "navigating", "out_of_bounds", "not_found", "side_effect")
             code = ToolErrorCode.ACTION_BLOCKED if pe.code in ("blocked", "navigating", "out_of_bounds") else (
                 ToolErrorCode.VALIDATION_ERROR if pe.code == "validation" else ToolErrorCode.OPERATION_FAILED)
-            return ToolResult.fail(code, str(pe), evidence={"action_dispatched": not pre_dispatch and a in INPUT_SEQUENCE_ACTIONS,
-                                                            "page_io_code": pe.code})
+            ev = {"action_dispatched": not pre_dispatch and a in INPUT_SEQUENCE_ACTIONS, "page_io_code": pe.code}
+            diag = await _safe_failure_diagnostic(
+                session,
+                selector=getattr(step, "selector", None) or "",
+                x=getattr(step, "x", None),
+                y=getattr(step, "y", None),
+            )
+            if diag:
+                ev["failure_diagnostic"] = diag
+            ev = _attach_failed_xhr_evidence(session, ev, diag) or ev
+            return ToolResult.fail(code, str(pe), evidence=ev)
 
     # ──────────────────────────────────────────────────────────────────
     #  Hybrid perception and input (see nervous/page_io.py)
@@ -3078,10 +3366,15 @@ class ComexToolService:
             return int((time.monotonic() - t0) * 1000)
 
         try:
+            if hasattr(session, "_last_action_ref_healed"):
+                session._last_action_ref_healed = False
             res = await self._run_with_context(context, _locked())
             if isinstance(res, ToolResult):
                 return res
-            return ToolResult.ok(data=_with_dialog(session, res), evidence=evidence, duration_ms=_dur())
+            out_ev = dict(evidence) if isinstance(evidence, dict) else {}
+            if getattr(session, "_last_action_ref_healed", False):
+                out_ev["ref_healed"] = True
+            return ToolResult.ok(data=_with_dialog(session, res), evidence=(out_ev or None), duration_ms=_dur())
         except asyncio.CancelledError:
             if context.is_cancelled():
                 return ToolResult.fail(ToolErrorCode.CANCELLED, f"{op_name} cancelled for task '{context.task_id}'.",
@@ -3093,12 +3386,15 @@ class ComexToolService:
             code = ToolErrorCode.VALIDATION_ERROR if pe.code == "validation" else (
                 ToolErrorCode.ACTION_BLOCKED if pe.code in ("blocked", "navigating", "stale_screenshot", "out_of_bounds")
                 else ToolErrorCode.OPERATION_FAILED)
+            ev_pe = {"page_io_code": pe.code, **pe.detail}
+            ev_pe = _attach_failed_xhr_evidence(session, ev_pe) or ev_pe
             return ToolResult.fail(code, str(pe), retryable=pe.code in ("navigating", "timeout"), duration_ms=_dur(),
-                                   evidence={"page_io_code": pe.code, **pe.detail})
+                                   evidence=ev_pe)
         except Exception as e:
             logger.error(f"Error in {op_name}: {e}")
+            ev_ex = _attach_failed_xhr_evidence(session, None)
             return ToolResult.fail(ToolErrorCode.OPERATION_FAILED, f"Error in {op_name}: {e}", retryable=False,
-                                   duration_ms=_dur())
+                                   duration_ms=_dur(), evidence=ev_ex)
 
     async def _input_guard(self, session: Any) -> None:
         """Checks that apply to every action not tied to a DOM element (keys, wheel, coordinates)."""
@@ -3142,10 +3438,20 @@ class ComexToolService:
             return None
 
     async def evaluate(self, context: ToolExecutionContext, expression: str, max_chars: int = 12000,
-                       timeout_ms: int = 1500) -> ToolResult:
+                       timeout_ms: int = 1500, *, ref: Optional[int] = None) -> ToolResult:
         """Run a JavaScript expression in the page under V8's side-effect-free mode (cannot change the page)."""
         async def body(session: Any) -> Any:
-            return await evaluate_readonly(session.cdp, expression, timeout_ms=timeout_ms, max_chars=max_chars)
+            target_sid = None
+            if ref is not None:
+                v_entry = (getattr(session, "_vspc_ref_map", None) or {}).get(int(ref))
+                if v_entry is not None:
+                    target_sid = getattr(v_entry, "session_id", None)
+            try:
+                return await evaluate_readonly(
+                    session.cdp, expression, timeout_ms=timeout_ms, max_chars=max_chars, session_id=target_sid
+                )
+            except TypeError:
+                return await evaluate_readonly(session.cdp, expression, timeout_ms=timeout_ms, max_chars=max_chars)
         return await self._run_session_op(context, "evaluate", body, evidence={"mode": "read_only_engine_enforced"})
 
     async def page_script(self, context: ToolExecutionContext, expression: str, max_chars: int = 12000,
@@ -3174,6 +3480,226 @@ class ComexToolService:
             out = await cdp_call(session.cdp, method, params, timeout_s=timeout_s)
             return out if isinstance(out, dict) else {"result": out}
         return await self._run_session_op(context, "cdp", body, evidence={"method": method})
+
+    async def program(
+        self,
+        context: ToolExecutionContext,
+        code: str,
+        *,
+        timeout_s: float = MAX_PROGRAM_WALL_S,
+        checks: Optional[List[Any]] = None,
+        max_calls: Optional[int] = None,
+    ) -> ToolResult:
+        """
+        Run caller-supplied Python for this task inside the deny-by-default macOS Seatbelt sandbox.
+
+        This is the SAFE entry point alongside the existing unsandboxed harness path. The code runs in
+        its own process (services/program_runtime.py) under `sandbox-exec`, which is enforced by the
+        operating system, not by filtering: no process creation (no shell/fork/exec), no TCP, no UDP,
+        no DNS, reads limited to the interpreter/system libraries and the run folder, writes limited
+        to one workspace folder per run, and the only connection is the browser RPC socket. Every
+        browser operation the program makes is sent back over that socket and executed by THIS service
+        on THIS context, so permitted_operations, the per-tab action lock, the authoritative lease,
+        the deadline and cancellation all still apply to each individual helper call.
+
+        Two independent gates run before any code executes, and the sandbox stays the primary
+        containment (the static check is never the only defence):
+
+          1. ``validate_harness_script_safety`` — a static AST check (nervous/action_policy.py) that
+             bans forbidden imports, ``exec``/``eval``/``compile``/``getattr``/``__builtins__``
+             reflection, unmediated coordinate clicks and in-page JS mutation. A refusal here happens
+             before an interpreter or subprocess is ever started.
+          2. ``ProgramRunner`` re-runs ``sandbox_status()`` and fails closed
+             (``SANDBOX_UNAVAILABLE``) when the OS sandbox cannot be self-tested on this machine.
+
+        After a program exits 0, each post-exit ``checks[]`` spec (services/program_checks.py) is
+        evaluated through this service's read paths — never by the program itself, so a program cannot
+        mark its own work. A failed post-condition makes the whole call a failure with the reason
+        attached, even though the program reported success itself.
+
+        Limits: wall clock at most ``MAX_PROGRAM_WALL_S`` and never past the task's own deadline;
+        stdout/stderr are capped by the runtime (``MAX_OUTPUT_CHARS``); the number of browser
+        operations is capped by the runtime (``MAX_CALLS``); and the run is stopped promptly when the
+        task is cancelled.
+
+        Args:
+            context: authoritative server-created execution context (must permit the "program" op).
+            code: the Python program to run, in the sandbox.
+            timeout_s: requested wall-clock cap; clamped to MAX_PROGRAM_WALL_S and the task deadline.
+            checks: optional post-condition check specs (dicts or JSON strings), see program_checks.
+            max_calls: optional override of the browser-operation cap (tests / tight budgets).
+        """
+        t0 = time.monotonic()
+
+        def _dur() -> int:
+            return int((time.monotonic() - t0) * 1000)
+
+        fail_res = self._precheck_context(context, "program")
+        if fail_res is not None:
+            return fail_res
+
+        if not isinstance(code, str) or not code.strip():
+            return ToolResult.fail(
+                ToolErrorCode.VALIDATION_ERROR,
+                "code must be a non-empty string of Python.",
+                retryable=False,
+                duration_ms=_dur(),
+            )
+
+        # ── gate 1: static AST check, before any interpreter or subprocess exists ─────────────────
+        try:
+            validate_harness_script_safety(code)
+        except PermissionError as pe:
+            return ToolResult.fail(
+                ToolErrorCode.ACTION_BLOCKED,
+                f"Static script safety check refused the program before running it: {pe}",
+                retryable=False,
+                duration_ms=_dur(),
+            )
+        except ValueError as ve:
+            return ToolResult.fail(
+                ToolErrorCode.VALIDATION_ERROR,
+                f"Static script safety check could not parse the program: {ve}",
+                retryable=False,
+                duration_ms=_dur(),
+            )
+
+        # Authoritative lease re-validation on top of the per-context capability claims checked above.
+        lease_err = self._revalidate_active_lease(context)
+        if lease_err:
+            return ToolResult.fail(
+                ToolErrorCode.UNAUTHORIZED,
+                f"Authoritative lease re-validation failed for program: {lease_err}",
+                retryable=False,
+                duration_ms=_dur(),
+            )
+
+        from services.program_runtime import ProgramRunner, programs_enabled
+
+        if not programs_enabled():
+            return ToolResult.fail(
+                ToolErrorCode.ACTION_BLOCKED,
+                "Browser programs are switched off (COMEX_PROGRAMS=0).",
+                retryable=False,
+                duration_ms=_dur(),
+            )
+
+        # Post-condition specs are validated up front so a malformed check is refused, not ignored.
+        from services.program_checks import parse_check, run_check, validate_check
+
+        specs: List[Dict[str, Any]] = []
+        for raw in (checks or []):
+            spec = parse_check(raw)
+            bad = validate_check(spec)
+            if bad:
+                return ToolResult.fail(
+                    ToolErrorCode.VALIDATION_ERROR,
+                    f"Invalid post-condition check: {bad}",
+                    retryable=False,
+                    duration_ms=_dur(),
+                )
+            specs.append(spec)
+
+        # Hard wall-clock cap: caller value, the module ceiling, then never beyond the task's deadline.
+        wall_s = max(1.0, min(float(timeout_s), MAX_PROGRAM_WALL_S))
+        remaining = context.time_remaining()
+        if remaining != float("inf"):
+            wall_s = max(1.0, min(wall_s, remaining))
+
+        runner = (ProgramRunner(self, context) if max_calls is None
+                  else ProgramRunner(self, context, max_calls=max_calls))
+        try:
+            result = await runner.run(code, timeout_s=wall_s)
+        except asyncio.CancelledError:
+            if context.is_cancelled():
+                return ToolResult.fail(
+                    ToolErrorCode.CANCELLED,
+                    f"Program cancelled for task '{context.task_id}'.",
+                    retryable=False,
+                    duration_ms=_dur(),
+                )
+            raise
+        except Exception as e:  # never let a runtime fault escape as an untyped error
+            logger.error(f"Error in program: {e}")
+            return ToolResult.fail(
+                ToolErrorCode.OPERATION_FAILED,
+                f"Error running program: {e}",
+                retryable=False,
+                duration_ms=_dur(),
+            )
+
+        # ── post-exit checks: the program's own output is a claim, these checks are evidence ──────
+        checked: List[Dict[str, Any]] = []
+        violated = False
+        if specs and result.ok:
+            for spec in specs:
+                try:
+                    passed, detail = await run_check(self, context, spec)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:  # a broken check never counts as a pass
+                    passed, detail = False, f"the check failed to run: {type(e).__name__}: {e}"
+                checked.append({"type": spec.get("type"), "passed": bool(passed), "detail": detail})
+                if not passed:
+                    violated = True
+
+        data = {
+            "ok": bool(result.ok and not violated),
+            "stdout": result.stdout,
+            "stderr": result.stderr,
+            "exit_code": result.exit_code,
+            "error": result.error,
+            "error_code": result.error_code,
+            "timed_out": result.timed_out,
+            "cancelled": result.cancelled,
+            "wall_ms": result.wall_ms,
+            "rpc_calls": result.rpc_calls,
+            "rpc_ms": result.rpc_ms,
+            "ops": result.ops,
+            "failed_ops": result.failed_ops,
+            "checks": checked,
+        }
+        evidence = {
+            "sandbox": "seatbelt_deny_by_default",
+            "network": "denied",
+            "wall_cap_s": wall_s,
+            "static_gate": "validate_harness_script_safety",
+            "checks": checked,
+        }
+
+        if not result.ok:
+            code_map = {
+                "SANDBOX_UNAVAILABLE": ToolErrorCode.ACTION_BLOCKED,
+                "VALIDATION_ERROR": ToolErrorCode.VALIDATION_ERROR,
+            }
+            if result.timed_out:
+                err_code: ToolErrorCode = ToolErrorCode.DEADLINE_EXCEEDED
+            elif result.cancelled:
+                err_code = ToolErrorCode.CANCELLED
+            else:
+                err_code = code_map.get(str(result.error_code), ToolErrorCode.OPERATION_FAILED)
+            return ToolResult.fail(
+                err_code,
+                result.to_text(),
+                retryable=False,
+                data=data,
+                evidence=evidence,
+                duration_ms=_dur(),
+            )
+
+        if violated:
+            failed = [c for c in checked if not c["passed"]]
+            why = "; ".join(f"{c['type']}: {c['detail']}" for c in failed)
+            return ToolResult.fail(
+                ToolErrorCode.OPERATION_FAILED,
+                f"The program ran but a post-condition check failed: {why}",
+                retryable=False,
+                data=data,
+                evidence=evidence,
+                duration_ms=_dur(),
+            )
+
+        return ToolResult.ok(data=data, evidence=evidence, duration_ms=_dur())
 
     async def read_table(self, context: ToolExecutionContext, selector: Optional[str] = None, table_index: Optional[int] = None,
                          start_row: int = 0, max_rows: int = 500) -> ToolResult:
@@ -3225,12 +3751,55 @@ class ComexToolService:
             return await pio_wait_for(session.cdp, session.tracker.state, condition, timeout_ms=timeout_ms)
         return await self._run_session_op(context, "wait_for", body)
 
+    async def acquire_act_session(self, context: ToolExecutionContext) -> Tuple[Optional[Any], Optional[ToolResult]]:
+        """Resolve and authorize the bound TabSessionContext for `act()` two-stage settle & `until`."""
+        session, err_res = await self._authorize_and_resolve_session(context, "cdp")
+        if err_res or session is None:
+            return None, err_res
+        if hasattr(session, "ensure_effect_plumbing"):
+            try:
+                await session.ensure_effect_plumbing()
+            except Exception:
+                pass
+        return session, None
+
+    async def _select_option_unlocked(self, session: Any, selector: str, value: str) -> Dict[str, Any]:
+        clean_sel = str(selector or "").strip()
+        ref_num = _ref_num_from_selector(clean_sel)
+        v_map = getattr(session, "_vspc_ref_map", None) or {}
+        v_entry = v_map.get(ref_num) if ref_num is not None else None
+        bid = getattr(v_entry, "backend_node_id", None) if v_entry is not None else None
+        sid = getattr(v_entry, "session_id", None) if v_entry is not None else None
+        healed = False
+        try:
+            if bid is not None or sid is not None:
+                return await pio_select_option(session.cdp, clean_sel, value, backend_node_id=bid, session_id=sid)
+            return await pio_select_option(session.cdp, clean_sel, value)
+        except PageIOError as pe:
+            if pe.code == "not_found" and ref_num is not None and v_entry is not None and hasattr(session, "heal_vspc_ref"):
+                healed_entry = await session.heal_vspc_ref(ref_num, v_entry)
+                if healed_entry is not None:
+                    healed = True
+                    if hasattr(session, "_last_action_ref_healed"):
+                        session._last_action_ref_healed = True
+                    return await pio_select_option(
+                        session.cdp,
+                        clean_sel,
+                        value,
+                        backend_node_id=getattr(healed_entry, "backend_node_id", None),
+                        session_id=getattr(healed_entry, "session_id", None),
+                    )
+            raise
+        finally:
+            if healed and hasattr(session, "_last_action_ref_healed"):
+                session._last_action_ref_healed = True
+
     async def select_option(self, context: ToolExecutionContext, selector: str, value: str) -> ToolResult:
         """Choose an option in a native dropdown by value or visible text (fires input and change events)."""
         async def body(session: Any) -> Any:
             await self._input_guard(session)
             before = await self._page_fingerprint(session)
-            out = await pio_select_option(session.cdp, selector, value)
+            out = await self._select_option_unlocked(session, selector, value)
             await asyncio.sleep(0.08)
             out["page_changed"] = (await self._page_fingerprint(session)) != before
             return out
@@ -3260,8 +3829,33 @@ class ComexToolService:
         async def body(session: Any) -> Any:
             await self._input_guard(session)
             if selector:
-                return await pio_scroll_into_view(session.cdp, selector.strip())
-            vp = await measure_viewport(session.cdp)
+                sel = selector.strip()
+                res = await pio_scroll_into_view(session.cdp, sel)
+                dy, dx = float(delta_y), float(delta_x)
+                if dy != 0 or dx != 0:
+                    box_res = await session.cdp.send("Runtime.evaluate", {
+                        "expression": (
+                            f"(() => {{ const e = document.querySelector({json.dumps(sel)}); "
+                            "if (!e) return null; const r = e.getBoundingClientRect(); "
+                            "return {x: r.left + r.width/2, y: r.top + r.height/2}; })()"
+                        ),
+                        "returnByValue": True,
+                    })
+                    pt = (box_res.get("result") or {}).get("value") if isinstance(box_res, dict) else None
+                    if isinstance(pt, dict) and pt.get("x") is not None:
+                        wheel = await pio_scroll_wheel(session.cdp, float(pt["x"]), float(pt["y"]), dx, dy)
+                        el_res = await session.cdp.send("Runtime.evaluate", {
+                            "expression": (
+                                f"(() => {{ const e = document.querySelector({json.dumps(sel)}); "
+                                "return e ? {element_scroll_top: e.scrollTop, element_scroll_left: e.scrollLeft} : {}; })()"
+                            ),
+                            "returnByValue": True,
+                        })
+                        el_pos = (el_res.get("result") or {}).get("value") if isinstance(el_res, dict) else {}
+                        return {**wheel, **(el_pos if isinstance(el_pos, dict) else {})}
+                return res
+            vp = await _measure_session_viewport(session)
+            _require_physical_viewport(vp, "scroll")
             px = vp["width"] / 2 if x is None else float(x)
             py = vp["height"] / 2 if y is None else float(y)
             if not in_viewport(px, py, vp["width"], vp["height"]):
@@ -3286,7 +3880,8 @@ class ComexToolService:
         """
         async def body(session: Any) -> Any:
             await self._input_guard(session)
-            vp = await measure_viewport(session.cdp)
+            vp = await _measure_session_viewport(session)
+            _require_physical_viewport(vp, f"pointer '{action}'")
             px, py, qx, qy = float(x), float(y), to_x, to_y
             for v in (px, py) + ((float(qx), float(qy)) if qx is not None and qy is not None else ()):
                 if v != v or v in (float("inf"), float("-inf")):
@@ -3358,6 +3953,7 @@ class ComexToolService:
 
         async def _do_sequence() -> ToolResult:
             nonlocal current_step_idx, in_flight_action
+            seq_started_ms = int(time.time() * 1000)
             # Lock acquisition is bounded by enclosing _run_with_context deadline
             async with session.action_lock:
                 context.check_active()
@@ -3482,20 +4078,29 @@ class ComexToolService:
                         # For mutating actions, unhandled exceptions during execution cannot rule out dispatch
                         action_dispatched = True if is_mutating else False
                         side_effect_possible = has_prior_mutations or is_mutating
+                        ev = {
+                            "failed_step_index": idx,
+                            "failed_action": step.action,
+                            "condition_stage": "execution",
+                            "error": str(step_exc),
+                            "action_dispatched": action_dispatched,
+                            "completed_steps": completed_steps,
+                            "total_steps": len(validated_steps),
+                            "side_effect_possible": side_effect_possible,
+                        }
+                        diag = await _safe_failure_diagnostic(
+                            session,
+                            selector=getattr(step, "selector", None) or "",
+                            x=getattr(step, "x", None),
+                            y=getattr(step, "y", None),
+                        )
+                        if diag:
+                            ev["failure_diagnostic"] = diag
                         return ToolResult.fail(
                             ToolErrorCode.OPERATION_FAILED,
                             f"Step {idx} ('{step.action}') execution failed: {step_exc}",
                             retryable=False,
-                            evidence={
-                                "failed_step_index": idx,
-                                "failed_action": step.action,
-                                "condition_stage": "execution",
-                                "error": str(step_exc),
-                                "action_dispatched": action_dispatched,
-                                "completed_steps": completed_steps,
-                                "total_steps": len(validated_steps),
-                                "side_effect_possible": side_effect_possible,
-                            },
+                            evidence=ev,
                         )
                     step_dur = int((time.monotonic() - step_t0) * 1000)
                     in_flight_action = False
@@ -3532,20 +4137,23 @@ class ComexToolService:
                             or raw_evidence.get("revocation_stage")
                             or ("mutation_boundary" if step_res.error_code == ToolErrorCode.UNAUTHORIZED.value else "execution")
                         )
+                        ev = {
+                            "failed_step_index": idx,
+                            "failed_action": step.action,
+                            "condition_stage": cond_stage,
+                            "action_dispatched": action_dispatched,
+                            "step_evidence": step_res.evidence,
+                            "completed_steps": completed_steps,
+                            "total_steps": len(validated_steps),
+                            "side_effect_possible": side_effect_possible,
+                        }
+                        if isinstance(raw_evidence.get("failure_diagnostic"), dict):
+                            ev["failure_diagnostic"] = raw_evidence["failure_diagnostic"]
                         return ToolResult.fail(
                             step_res.error_code or ToolErrorCode.OPERATION_FAILED,
                             f"Step {idx} ('{step.action}') failed: {step_res.error_message}",
                             retryable=False,
-                            evidence={
-                                "failed_step_index": idx,
-                                "failed_action": step.action,
-                                "condition_stage": cond_stage,
-                                "action_dispatched": action_dispatched,
-                                "step_evidence": step_res.evidence,
-                                "completed_steps": completed_steps,
-                                "total_steps": len(validated_steps),
-                                "side_effect_possible": side_effect_possible,
-                            },
+                            evidence=ev,
                         )
 
                     completed_record = {
@@ -3583,8 +4191,16 @@ class ComexToolService:
                             )
 
                 dur_ms = int((time.monotonic() - t0) * 1000)
+                seq_data: Dict[str, Any] = {
+                    "completed_steps": completed_steps,
+                    "step_count": len(completed_steps),
+                }
+                if any(s.get("action") == "click" for s in completed_steps):
+                    completed_dl = await _recent_completed_downloads_since(seq_started_ms)
+                    if completed_dl:
+                        seq_data["completed_downloads"] = completed_dl
                 return ToolResult.ok(
-                    data={"completed_steps": completed_steps, "step_count": len(completed_steps)},
+                    data=seq_data,
                     duration_ms=dur_ms,
                 )
 

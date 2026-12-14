@@ -1,0 +1,18 @@
+<!doctype html>
+<meta charset="utf-8"><title>confirm_dialog</title>
+<!-- TESTS: dialogs are auto-handled, so the renderer never blocks, but the agent must be told.
+     on_dialog=auto   -> confirm dismissed: #status "cancelled"; nav.dialog {type:confirm, handled:dismissed}.
+     on_dialog=accept -> #status "deleted", item removed; nav.dialog handled:accepted.
+     #alertb -> alert auto-accepted: #status "alerted"; nav.dialog {type:alert}. act must not hang. -->
+<button id="del" type="button">Delete item</button>
+<button id="alertb" type="button">Show alert</button>
+<ul id="items"><li>Item A</li></ul>
+<p id="status">ready</p>
+<script>
+const st = document.getElementById('status');
+document.getElementById('del').onclick = () => {
+  if (confirm('Delete item?')) { document.querySelector('#items li')?.remove(); st.textContent = 'deleted'; }
+  else st.textContent = 'cancelled';
+};
+document.getElementById('alertb').onclick = () => { alert('Saved'); st.textContent = 'alerted'; };
+</script>

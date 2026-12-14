@@ -29,6 +29,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Set
 from comex_mcp.auth import ClientCredential, ClientTokenRegistry
 from comex_mcp.errors import ToolExecutionError, from_tool_result
 from comex_mcp.refs import DEFAULT_MAX_BYTES, INTERACTIVE_ROLES, RefEntry, RefRegistry, SnapshotState
+from comex_mcp.settle import adaptive_late_bind, run_two_stage_settle, wait_until
 from comex_mcp.targets import TabHandle, TargetRegistry
 
 #: Map an ``act`` verb to the ComexToolService operation it is authorized under.
@@ -408,6 +409,12 @@ class McpAdapters:
                 self._lease_registry.revoke_lease(handle.worker_id, handle.tab_id, trusted_caller=True)
             except Exception:
                 pass
+            try:
+                from nervous.cdp_session import cleanup_worker_sessions
+
+                await cleanup_worker_sessions(handle.worker_id)
+            except Exception:
+                pass
             await self._provisioner.close(handle.tab_id)
             self._targets.revoke_for_tab(handle.tab_id)
             self._refs.clear(ctx.client_id, handle.tab_id)
@@ -423,6 +430,7 @@ class McpAdapters:
         scope = args.get("scope")
         max_bytes = int(args.get("max_bytes", DEFAULT_MAX_BYTES))
         settle = bool(args.get("settle", True))
+        include_text = bool(args.get("include_text", True))
         svc = self._service()
         context = self._build_context(handle, {"cdp"})
 
@@ -438,22 +446,34 @@ class McpAdapters:
         )
         self._refs.store(ctx.client_id, handle.tab_id, render.state)
 
-        # Read the page's actual text directly so the agent can *read* the page
-        # even when the tree is sparse, while refs still come from the tree/DOM.
+        # Read the page's text when requested (`include_text=False` skips the innerText dump for compact VSPC IR).
         page_text = ""
-        try:
-            txt_res = await svc.cdp(context, "Runtime.evaluate",
-                                    {"expression": "document.body ? document.body.innerText : ''",
-                                     "returnByValue": True})
-            if getattr(txt_res, "success", False):
-                data = getattr(txt_res, "data", None)
-                if isinstance(data, dict):
-                    r = data.get("result") if isinstance(data.get("result"), dict) else data
-                    if isinstance(r, dict):
-                        page_text = str(r.get("value") or "")
-        except Exception:
-            page_text = ""
-        page_text = page_text[:8000]
+        if include_text:
+            try:
+                txt_res = await svc.cdp(context, "Runtime.evaluate",
+                                        {"expression": "document.body ? document.body.innerText : ''",
+                                         "returnByValue": True})
+                if getattr(txt_res, "success", False):
+                    data = getattr(txt_res, "data", None)
+                    if isinstance(data, dict):
+                        r = data.get("result") if isinstance(data.get("result"), dict) else data
+                        if isinstance(r, dict):
+                            page_text = str(r.get("value") or "")
+            except Exception:
+                page_text = ""
+            page_text = page_text[:8000]
+        render.state.page_text = page_text
+
+        ref_entries = [render.state.entries[r] for r in render.state.order]
+        # Two elements that differ only by the container they sit in are
+        # indistinguishable in a flat ref index — the indented tree that used to be
+        # re-rendered into `content` was the only carrier of nesting. So the ancestor
+        # hint is paid for only where it is load-bearing: a (role, name) that is not
+        # unique in this snapshot.
+        ambiguous: Dict[Any, int] = {}
+        for entry in ref_entries:
+            key = (entry.role, entry.name)
+            ambiguous[key] = ambiguous.get(key, 0) + 1
 
         structured = {
             "ok": True,
@@ -466,13 +486,14 @@ class McpAdapters:
             "truncated": render.truncated,
             "spilled_to": render.spilled_to,
             "dom_supplemented": supplemented,
-            "refs": [render.state.entries[r].public() for r in render.state.order],
+            "vspc": render.state.vspc_stats or {},
+            "refs": [entry.public(context=ambiguous[(entry.role, entry.name)] > 1)
+                     for entry in ref_entries],
             "page_text": page_text,
             "untrusted": True,
         }
         return AdapterOutcome(structured=structured,
-                             text=[_fence(render.text, "A11Y_TREE"),
-                                   _fence(page_text, "PAGE_TEXT")])
+                             text=_snapshot_text_blocks(structured, page_text))
 
     # ── act ─────────────────────────────────────────────────────────────────
     async def act(self, ctx: RequestContext, args: Dict[str, Any]) -> AdapterOutcome:
@@ -490,6 +511,12 @@ class McpAdapters:
         diff = args.get("diff", "summary")
         diff_limit = _normalize_diff(diff)
         timeout_ms = int(args.get("timeout_ms", 15000))
+        on_dialog = str(args.get("on_dialog") or "auto").strip().lower()
+        if on_dialog not in ("auto", "accept", "dismiss"):
+            raise ToolExecutionError("VALIDATION_ERROR", "`on_dialog` must be auto, accept, or dismiss.")
+        until_spec = args.get("until")
+        if until_spec is not None and not isinstance(until_spec, dict):
+            raise ToolExecutionError("VALIDATION_ERROR", "`until` must be an object.")
 
         planned: List[tuple[str, Dict[str, Any]]] = []
         ops: Set[str] = set()
@@ -521,50 +548,260 @@ class McpAdapters:
         before = self._refs.state_for(ctx.client_id, handle.tab_id)
         steps: List[Dict[str, Any]] = []
 
-        for verb, action in planned:
-            step_result = await self._run_action(svc, context, ctx, handle, verb, action, timeout_ms)
-            steps.append(step_result)
+        legacy_settle = os.environ.get("COMEX_MCP_SETTLE_MODE", "two_stage").strip().lower() == "legacy"
+        session = None
+        if hasattr(svc, "acquire_act_session"):
+            sess, err_res = await svc.acquire_act_session(context)
+            if err_res is not None:
+                raise from_tool_result(err_res)
+            session = sess
+        feed = None if legacy_settle else (getattr(session, "effect_feed", None) if session is not None else getattr(svc, "effect_feed", None))
+
+        seq0 = feed.current_seq() if feed is not None else 0
+        t0 = feed.now() if feed is not None else time.monotonic()
+        last_typed_selector: Optional[str] = None
+        last_typed_text: Optional[str] = None
+        acted_selectors: List[str] = []
+        until_scopes: List[str] = []
+        base_pre: Optional[Dict[str, Any]] = None
+        if isinstance(until_spec, dict) and until_spec.get("any_of"):
+            for pred in until_spec.get("any_of") or []:
+                if isinstance(pred, dict):
+                    ch = pred.get("change")
+                    if isinstance(ch, str) and (ch.startswith("@") or ch.startswith("#") or ch.startswith(".")):
+                        sc = ch
+                    else:
+                        sc = pred.get("region") or (pred.get("scope") if pred.get("scope") != "page" else None)
+                    if sc and str(sc) not in until_scopes:
+                        until_scopes.append(str(sc))
+            base_pre = await self._capture_until_snapshot(svc, context, until_scopes, before)
+
+        until_out = None
+        if session is not None:
+            session.take_last_dialog()
+            session.on_dialog_mode = on_dialog
+        try:
+            for idx, (verb, action) in enumerate(planned):
+                try:
+                    step_result = await self._run_action(svc, context, ctx, handle, verb, action, timeout_ms)
+                except ToolExecutionError as exc:
+                    missing_target = (
+                        exc.cause in ("ELEMENT_NOT_FOUND", "STALE_REF")
+                        or ("not found" in (exc.message or "").lower())
+                    )
+                    if idx > 0 and feed is not None and missing_target:
+                        # Adaptive wait for dynamic fields (e.g. batch_form 250ms field creation)
+                        async def _retry_resolve() -> Optional[str]:
+                            try:
+                                sel = await self._selector_for(
+                                    svc, context, ctx, handle, action,
+                                    required=verb in ("click", "type", "select", "paste"),
+                                    interactive_only=verb in ("click", "type", "select", "paste", "scroll"),
+                                )
+                                if sel:
+                                    res = await svc.cdp(context, "Runtime.evaluate", {
+                                        "expression": f"Boolean(document.querySelector({_js_literal(sel)}))",
+                                        "returnByValue": True,
+                                        "silent": True,
+                                    })
+                                    if not _remote_value(res):
+                                        return None
+                                return sel
+                            except ToolExecutionError:
+                                return None
+
+                        resolved, _ = await adaptive_late_bind(
+                            _retry_resolve, feed, seq0=seq0, noise_filter=feed.noise_filter
+                        )
+                        if resolved is not None:
+                            step_result = await self._run_action(svc, context, ctx, handle, verb, action, timeout_ms)
+                        else:
+                            raise
+                    else:
+                        raise
+                steps.append(step_result)
+                if step_result.get("_selector"):
+                    acted_selectors.append(str(step_result["_selector"]))
+                if verb in ("type", "paste"):
+                    last_typed_selector = step_result.get("_selector")
+                    last_typed_text = str(action.get("text", ""))
+                elif verb == "select":
+                    last_typed_selector = step_result.get("_selector")
+                    last_typed_text = str(action.get("value", ""))
+
+            settle_out = None
+            hidden = False
+            if feed is not None:
+                hidden = await self._is_tab_hidden(svc, context)
+                canvas_target = await self._is_canvas_target(svc, context, steps)
+
+                async def _readback() -> bool:
+                    if not last_typed_selector or last_typed_text is None:
+                        return False
+                    return await self._value_readback_matches(svc, context, last_typed_selector, last_typed_text)
+
+                async def _sync_layout() -> None:
+                    try:
+                        await svc.cdp(context, "Runtime.evaluate", {
+                            "expression": "document.body ? document.body.getBoundingClientRect().height : 0",
+                            "returnByValue": True, "silent": True,
+                        })
+                    except Exception:
+                        pass
+
+                async def _wait_raf() -> None:
+                    try:
+                        await svc.cdp(context, "Runtime.evaluate", {
+                            "expression": "new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(1))))",
+                            "awaitPromise": True, "returnByValue": True, "silent": True,
+                        })
+                    except Exception:
+                        pass
+
+                settle_out = await run_two_stage_settle(
+                    feed,
+                    seq0=seq0,
+                    t0=t0,
+                    action_kinds=[v for v, _ in planned],
+                    noise_filter=feed.noise_filter,
+                    canvas_target=canvas_target,
+                    hidden=hidden,
+                    value_readback_fn=_readback if (last_typed_selector is not None) else None,
+                    sync_layout_fn=_sync_layout,
+                    wait_raf_fn=_wait_raf,
+                )
+                if settle_out.reason == "dialog" and session is not None:
+                    # Wait for Page.handleJavaScriptDialog tasks & synchronous post-dialog JS updates
+                    tasks = list(getattr(session, "_dialog_tasks", ()))
+                    if tasks:
+                        await asyncio.wait(tasks, timeout=0.5)
+                    seq_after_dlg = feed.current_seq()
+                    t_after_dlg = feed.now()
+                    await run_two_stage_settle(
+                        feed,
+                        seq0=seq_after_dlg,
+                        t0=t_after_dlg,
+                        action_kinds=["wait"],
+                        noise_filter=feed.noise_filter,
+                        hidden=hidden,
+                        sync_layout_fn=_sync_layout,
+                        wait_raf_fn=_wait_raf,
+                        cap_s=0.400,
+                    )
+                if (
+                    isinstance(until_spec, dict)
+                    and until_spec.get("any_of")
+                    and base_pre is not None
+                    and settle_out.status != "no_effect"
+                ):
+                    acted_ids = await self._resolve_acted_node_ids(svc, context, acted_selectors)
+
+                    async def _cap_until_now() -> Dict[str, Any]:
+                        return await self._capture_until_snapshot(svc, context, until_scopes, before)
+
+                    async def _post_nav_settle() -> None:
+                        await run_two_stage_settle(
+                            feed,
+                            seq0=feed.current_seq(),
+                            t0=feed.now(),
+                            action_kinds=["wait"],
+                            noise_filter=feed.noise_filter,
+                            hidden=hidden,
+                            sync_layout_fn=_sync_layout,
+                            wait_raf_fn=_wait_raf,
+                        )
+
+                    until_out = await wait_until(
+                        until_spec,
+                        feed=feed,
+                        seq0=seq0,
+                        base_pre=base_pre,
+                        capture_now_fn=_cap_until_now,
+                        acted_ids=acted_ids,
+                        noise_filter=feed.noise_filter,
+                        post_nav_settle_fn=_post_nav_settle,
+                        new_doc_already=bool(settle_out.new_doc),
+                    )
+        finally:
+            if session is not None:
+                session.on_dialog_mode = "auto"
+
+        last_selector = next((s.get("_selector") for s in reversed(steps) if s.get("_selector")), None)
+
+        # Strip internal _selector before returning steps
+        for s in steps:
+            s.pop("_selector", None)
+
+        expectations = [s["expect"] for s in steps if isinstance(s.get("expect"), dict)]
+        expect_failed = any(e.get("met") is False for e in expectations)
+        expect_met = any(e.get("met") is True for e in expectations)
 
         delta: Dict[str, Any] = {"status": "skipped"}
         delta_unavailable = False
         structure_changed = False
-        # A diff needs a baseline. Without one, every node in `after` looks "added",
-        # so any action would be reported as confirmed — including one that did
-        # nothing. No baseline means no measurement, not a changed page.
+        full_view_text: Optional[str] = None
         baseline = before is not None
-        if diff_limit > 0 and baseline:
+
+        dialog_info = settle_out.dialog if settle_out is not None else None
+        if dialog_info is None and session is not None:
+            dialog_info = session.take_last_dialog()
+
+        if settle_out is not None and settle_out.status == "no_effect" and not expect_met:
+            hit_diag = await self._hit_test_selector(svc, context, last_selector) if last_selector else None
+            delta = {"status": "no_effect"}
+            if hit_diag is not None:
+                delta["hit_test"] = hit_diag
+            measured = True
+        elif diff_limit > 0 and baseline:
             try:
-                after = await self._post_snapshot(svc, handle, context)
+                after = await self._post_snapshot(svc, handle, context, settle=(settle_out is None))
+                after_text = await self._read_page_text(svc, context)
+                after.page_text = after_text
                 delta = _compute_delta(before, after, diff_limit)
+                text_diff = _diff_page_text(before.page_text, after_text)
+                if text_diff:
+                    delta["text_added"] = text_diff
                 structure_changed = bool(delta.get("changed") or delta.get("added") or delta.get("removed"))
-                # A navigation is a real, verifiable effect even when the new
-                # document's structure happens to match the old one.
                 if before.url and after.url and _urls_differ(before.url, after.url):
                     structure_changed = True
                     delta["url_changed"] = {"from": before.url, "to": after.url}
                 self._refs.store(ctx.client_id, handle.tab_id, after)
+                if (settle_out is not None and settle_out.new_doc) or delta.get("url_changed") or (delta["added"] + delta["removed"] + delta["changed"] > diff_limit):
+                    full_view_text = self._render_inline_view(after, max_refs=50, page_text=after_text)
             except ToolExecutionError as exc:
-                # Never silently lose verification (axis 1 / plan §5).
                 delta = {"status": "unavailable", "cause": exc.cause, "message": exc.message}
                 delta_unavailable = True
+            measured = not delta_unavailable
         elif diff_limit > 0:
-            delta = {"status": "no-baseline"}
+            if settle_out is not None:
+                try:
+                    after = await self._post_snapshot(svc, handle, context, settle=False)
+                    after_text = await self._read_page_text(svc, context)
+                    after.page_text = after_text
+                    self._refs.store(ctx.client_id, handle.tab_id, after)
+                    delta = {"status": "ok" if settle_out.status in ("ok", "navigated") else "no-baseline",
+                             "added": [after.entries[r].public() for r in after.order[:diff_limit]]}
+                    if after_text:
+                        delta["text_added"] = after_text[:1200]
+                    full_view_text = self._render_inline_view(after, max_refs=50, page_text=after_text)
+                    structure_changed = True
+                except ToolExecutionError as exc:
+                    delta = {"status": "unavailable", "cause": exc.cause, "message": exc.message}
+                    delta_unavailable = True
+                measured = not delta_unavailable
+            else:
+                delta = {"status": "no-baseline"}
+                measured = False
         else:
             delta = {"status": "none"}
+            measured = False
 
-        # Honest tri-state (plan v3 V1.2). `page_changed` is a liveness probe and
-        # must never be promoted to "confirmed": it cannot see input values or an
-        # equal-length text substitution. Only a structural delta or an explicit
-        # `expect` can confirm an action — and when nothing was measured at all, the
-        # honest answer is "unavailable": `no-op` would claim an observation never made.
-        expectations = [s["expect"] for s in steps if isinstance(s.get("expect"), dict)]
-        expect_failed = any(e.get("met") is False for e in expectations)
-        expect_met = any(e.get("met") is True for e in expectations)
-        measured = diff_limit > 0 and baseline and not delta_unavailable
         if expect_failed:
             verification = "no-op"
         elif expect_met or (measured and structure_changed):
             verification = "confirmed"
+        elif settle_out is not None and settle_out.status == "no_effect":
+            verification = "no-op"
         elif measured:
             verification = "no-op"
         else:
@@ -572,8 +809,19 @@ class McpAdapters:
 
         page_changed = any(bool(s.get("changed")) for s in steps)
         current = self._refs.state_for(ctx.client_id, handle.tab_id)
-        structured = {
+        act_status = settle_out.status if settle_out is not None else ("no_effect" if verification == "no-op" else "ok")
+        if until_out is not None:
+            if until_out.timed_out:
+                act_status = "timeout_partial"
+            elif until_out.navigated and not any(
+                isinstance(p, dict) and p.get("url") is not None for p in (until_spec or {}).get("any_of") or []
+            ):
+                act_status = "navigated"
+            if until_out.dialog is not None and dialog_info is None:
+                dialog_info = until_out.dialog
+        structured: Dict[str, Any] = {
             "ok": True,
+            "status": act_status,
             "target": handle.handle,
             "tab_id": handle.tab_id,
             "verification": verification,
@@ -583,6 +831,37 @@ class McpAdapters:
             "refs_fresh": list(current.order) if (diff_limit > 0 and current is not None) else [],
             "untrusted": True,
         }
+        if settle_out is not None:
+            structured["settle"] = {
+                "reason": settle_out.reason,
+                "waited_ms": settle_out.waited_ms,
+                "unsettled": settle_out.unsettled,
+            }
+        if until_out is not None:
+            u_payload: Dict[str, Any] = {
+                "matched": until_out.matched,
+                "waited_ms": until_out.waited_ms,
+                "timed_out": until_out.timed_out,
+                "heuristic": until_out.heuristic,
+            }
+            if until_out.navigated:
+                u_payload["navigated"] = True
+            if until_out.delta is not None:
+                u_payload["delta"] = until_out.delta
+            if until_out.view is not None:
+                u_payload["view"] = until_out.view
+            structured["until"] = u_payload
+        nav_payload: Dict[str, Any] = {}
+        if current is not None and current.url:
+            nav_payload["url"] = current.url
+        if settle_out is not None and settle_out.new_doc:
+            nav_payload["new_document"] = True
+        if dialog_info is not None:
+            nav_payload["dialog"] = dialog_info
+        if nav_payload:
+            structured["nav"] = nav_payload
+        if full_view_text is not None:
+            structured["full_view"] = full_view_text
         if expect_failed:
             structured["expectations_failed"] = [
                 {"index": i, **e} for i, e in enumerate(expectations) if e.get("met") is False
@@ -615,8 +894,7 @@ class McpAdapters:
                 "This call measured nothing: there was no `snapshot` baseline, or `diff` was \"none\". "
                 "Take a `snapshot` first, or pass `diff` (\"summary\" or an integer) or an `expect` to decide."
             )
-        summary = f"act: {len(steps)} step(s), verification={verification}"
-        return AdapterOutcome(structured=structured, text=[summary])
+        return AdapterOutcome(structured=structured, text=_act_text_blocks(structured))
 
     # ── run (composite) ─────────────────────────────────────────────────────
     async def run(self, ctx: RequestContext, args: Dict[str, Any]) -> AdapterOutcome:
@@ -648,6 +926,7 @@ class McpAdapters:
         handle = self._targets.resolve(str(args.get("target") or ""), ctx.client_id)
 
         results: List[Dict[str, Any]] = []
+        last_out: Optional[AdapterOutcome] = None
         # Aggregate the *last meaningful* step's verdict, not the strongest and not
         # the last. Two corrections, both found adversarially:
         #   * a trailing `wait`/`read` runs `act` with diff="none" and so reports
@@ -671,6 +950,7 @@ class McpAdapters:
             except ToolExecutionError as exc:
                 return self._run_failure(ctx, handle, index, op or "?", results, exc.cause, exc.message,
                                          recovery=exc.recovery)
+            last_out = out
             step_verification = out.structured.get("verification")
             if out.structured.get("expectations_failed"):
                 any_expect_failed = True
@@ -704,8 +984,10 @@ class McpAdapters:
                 "A step's explicit expectation failed, so that step did not take effect even though "
                 "the chain continued. Act on `refs_fresh`; do not re-snapshot."
             )
-        summary = f"run: {len(results)} step(s), verification={verification}"
-        return AdapterOutcome(structured=structured, text=[summary])
+        return AdapterOutcome(
+            structured=structured,
+            text=self._run_text_blocks(structured, results, current, last_out=last_out),
+        )
 
     async def _run_step(
         self,
@@ -773,6 +1055,75 @@ class McpAdapters:
         }
         return AdapterOutcome(structured=structured, text=[_fence(f"{entry.role}: {entry.name or entry.value or ''}", "READ")])
 
+    def _run_text_blocks(
+        self,
+        structured: Dict[str, Any],
+        results: List[Dict[str, Any]],
+        current: Optional[SnapshotState],
+        *,
+        last_out: Optional[AdapterOutcome] = None,
+        failed_index: Optional[int] = None,
+        failed_op: Optional[str] = None,
+        failed_cause: Optional[str] = None,
+        failed_message: Optional[str] = None,
+    ) -> List[str]:
+        """Format compact per-step status lines + bounded final-state view for `run()`."""
+        lines: List[str] = []
+        if failed_index is not None:
+            lines.append(f"run failed at step {failed_index} ({failed_op}): [{failed_cause}] {failed_message}")
+        else:
+            lines.append(f"run: {len(results)} step(s), verification={structured.get('verification')}")
+
+        for r in results:
+            res = r.get("result") or {}
+            op = r.get("op") or "?"
+            idx = r.get("index")
+            if op == "snapshot":
+                lines.append(f"  [{idx}] snapshot: ok (refs={len(res.get('refs') or [])}, url={res.get('url') or ''})")
+            elif op == "read":
+                lines.append(f"  [{idx}] read: ok ({res.get('role')} {res.get('name') or res.get('value') or ''})")
+            else:
+                st = res.get("status") or "ok"
+                ver = res.get("verification") or "unavailable"
+                lines.append(f"  [{idx}] {op}: {st} (verification={ver})")
+
+        if failed_index is not None:
+            lines.append(f"  [{failed_index}] {failed_op}: FAIL [{failed_cause}] {failed_message}")
+
+        if structured.get("expectations_failed"):
+            lines.append(f"expectations_failed: {structured['expectations_failed']}")
+        if structured.get("recovery"):
+            lines.append(f"recovery: {structured['recovery']}")
+
+        view_parts: List[str] = []
+        has_view_already = False
+        if failed_index is None and last_out is not None and results:
+            last_op = results[-1].get("op")
+            last_structured = results[-1].get("result") or {}
+            if last_op in ("snapshot", "read"):
+                view_parts.extend(str(t) for t in (last_out.text or []) if t)
+                has_view_already = bool(view_parts)
+            else:
+                delta_lines = _act_text_lines(last_structured)
+                if delta_lines:
+                    view_parts.append("\n".join(delta_lines))
+                if last_structured.get("full_view"):
+                    has_view_already = True
+
+        if not has_view_already and current is not None:
+            view_parts.append(
+                self._render_inline_view(current, max_refs=50, page_text=current.page_text or "")
+            )
+        elif not has_view_already and structured.get("refs_fresh"):
+            view_parts.append("refs_fresh: " + " ".join(str(r) for r in structured["refs_fresh"][:50]))
+
+        body = "\n".join(lines + ([p for p in view_parts if p] if view_parts else []))
+        max_chars = 6500
+        if len(body) > max_chars:
+            suffix = '\n... (truncated; call snapshot(scope="eN") for a subtree or full view)'
+            body = body[: max_chars - len(suffix)] + suffix
+        return [_fence(body, "RUN_RESULT")] if structured.get("untrusted") else [body]
+
     def _run_failure(
         self,
         ctx: RequestContext,
@@ -802,7 +1153,15 @@ class McpAdapters:
             structured["recovery"] = recovery
         return AdapterOutcome(
             structured=structured,
-            text=[f"run failed at step {index} ({op}): [{cause}] {message}"],
+            text=self._run_text_blocks(
+                structured,
+                results,
+                current,
+                failed_index=index,
+                failed_op=op,
+                failed_cause=cause,
+                failed_message=message,
+            ),
         )
 
     async def _run_action(
@@ -867,6 +1226,8 @@ class McpAdapters:
         data = getattr(res, "data", None)
         changed = bool(isinstance(data, dict) and data.get("page_changed"))
         step: Dict[str, Any] = {"op": verb, "ok": True, "changed": changed, "result": data}
+        if selector:
+            step["_selector"] = selector
         expect = action.get("expect")
         if isinstance(expect, dict) and expect:
             step["expect"] = await self._evaluate_expectation(svc, context, selector, expect)
@@ -1255,10 +1616,26 @@ class McpAdapters:
 
         last_error: Optional[ToolExecutionError] = None
         nodes: List[Dict[str, Any]] = []
+        snap_payload: tuple[Dict[int, Any], List[Any], Dict[int, Dict[int, int]]] = ({}, [], {})
         for attempt in (0, 1):
             try:
-                res = self._ensure_ok(await svc.cdp(context, "Accessibility.getFullAXTree"))
-                nodes = _extract_ax_nodes(getattr(res, "data", None))
+                if attempt == 0:
+                    ax_res, snap_res = await asyncio.gather(
+                        svc.cdp(context, "Accessibility.getFullAXTree"),
+                        self._capture_vspc_snapshot_raw(svc, context),
+                        return_exceptions=True,
+                    )
+                    if isinstance(ax_res, ToolExecutionError):
+                        raise ax_res
+                    if isinstance(ax_res, Exception):
+                        raise ax_res
+                    res = self._ensure_ok(ax_res)
+                    nodes = _extract_ax_nodes(getattr(res, "data", None))
+                    if not isinstance(snap_res, Exception):
+                        snap_payload = snap_res
+                else:
+                    res = self._ensure_ok(await svc.cdp(context, "Accessibility.getFullAXTree"))
+                    nodes = _extract_ax_nodes(getattr(res, "data", None))
             except ToolExecutionError as exc:
                 last_error = exc
                 nodes = []
@@ -1277,6 +1654,8 @@ class McpAdapters:
             stale_tree = bool(live_url and ax_urls
                               and all(_urls_differ(live_url, u) for u in ax_urls))
             if nodes and not stale_tree:
+                if attempt > 0 and not snap_payload[0]:
+                    snap_payload = await self._capture_vspc_snapshot_raw(svc, context)
                 break
             if attempt == 0:
                 await asyncio.sleep(0.15)
@@ -1297,8 +1676,14 @@ class McpAdapters:
                 data={"live_url": live_url, "tree_url": ax_url, "tree_urls": ax_urls},
             )
 
+        meta_by_backend, occluders, parent_map_by_doc = snap_payload
+        bounds_by_backend = {bid: m.bounds for bid, m in meta_by_backend.items()}
         render = self._refs.build(
-            nodes, depth=depth, scope=scope, max_bytes=max_bytes, previous=previous, url=live_url
+            nodes, depth=depth, scope=scope, max_bytes=max_bytes, previous=previous,
+            url=live_url, bounds_by_backend=bounds_by_backend or None,
+            meta_by_backend=meta_by_backend or None,
+            occluders=occluders or None,
+            parent_map_by_doc=parent_map_by_doc or None,
         )
 
         supplemented = False
@@ -1323,12 +1708,231 @@ class McpAdapters:
                         previous=previous,
                         dom_entries=unique,
                         url=live_url,
+                        bounds_by_backend=bounds_by_backend or None,
+                        meta_by_backend=meta_by_backend or None,
+                        occluders=occluders or None,
+                        parent_map_by_doc=parent_map_by_doc or None,
                     )
                     supplemented = True
 
         return render, supplemented
 
-    async def _post_snapshot(self, svc: Any, handle: TabHandle, context: Any) -> SnapshotState:
+    async def _is_tab_hidden(self, svc: Any, context: Any) -> bool:
+        try:
+            res = await svc.cdp(context, "Runtime.evaluate", {"expression": "Boolean(document.hidden)", "returnByValue": True, "silent": True})
+            return bool(_remote_value(res))
+        except Exception:
+            return False
+
+    async def _is_canvas_target(self, svc: Any, context: Any, steps: Sequence[Dict[str, Any]]) -> bool:
+        for s in reversed(steps):
+            sel = s.get("_selector")
+            if sel:
+                try:
+                    expr = "(() => { const e = document.querySelector(%s); return Boolean(e && e.tagName === 'CANVAS'); })()" % _js_literal(sel)
+                    res = await svc.cdp(context, "Runtime.evaluate", {"expression": expr, "returnByValue": True, "silent": True})
+                    return bool(_remote_value(res))
+                except Exception:
+                    return False
+        return False
+
+    async def _value_readback_matches(self, svc: Any, context: Any, selector: str, want: str) -> bool:
+        try:
+            expr = "(() => { const e = document.querySelector(%s); if (!e) return null; return String(e.value ?? e.textContent ?? ''); })()" % _js_literal(selector)
+            res = await svc.cdp(context, "Runtime.evaluate", {"expression": expr, "returnByValue": True, "silent": True})
+            got = _remote_value(res)
+            return got is not None and str(got) == want
+        except Exception:
+            return False
+
+    async def _read_page_text(self, svc: Any, context: Any) -> str:
+        try:
+            res = await svc.cdp(context, "Runtime.evaluate", {
+                "expression": "document.body ? document.body.innerText : ''",
+                "returnByValue": True,
+                "silent": True,
+            })
+            val = _remote_value(res)
+            return str(val or "")[:8000] if isinstance(val, str) else ""
+        except Exception:
+            return ""
+
+    def _render_inline_view(self, state: SnapshotState, *, max_refs: int = 50, page_text: str = "") -> str:
+        header = f"COMEX view {state.url or ''} gen={state.generation} refs={len(state.order)}"
+        lines = [_compact_ref_line(state.entries[r].public()) for r in state.order[:max_refs]]
+        out = header + ("\n" + "\n".join(lines) if lines else "")
+        if page_text:
+            out += "\n\n[PAGE_TEXT]\n" + page_text[:2500]
+        return out
+
+    async def _hit_test_selector(self, svc: Any, context: Any, selector: str) -> Optional[Dict[str, Any]]:
+        try:
+            expr = (
+                "(() => { const e = document.querySelector(%s); if (!e) return null; "
+                "const r = e.getBoundingClientRect(); "
+                "return {x: Math.round(r.left + r.width/2), y: Math.round(r.top + r.height/2), "
+                "tag: e.tagName, id: e.id || ''}; })()" % _js_literal(selector)
+            )
+            res = await svc.cdp(context, "Runtime.evaluate", {"expression": expr, "returnByValue": True, "silent": True})
+            pt = _remote_value(res)
+            if not isinstance(pt, dict):
+                return None
+            hit = await svc.cdp(context, "DOM.getNodeForLocation", {"x": int(pt["x"]), "y": int(pt["y"]), "includeUserAgentShadowDOM": False})
+            bid = (getattr(hit, "data", None) or {}).get("backendNodeId")
+            info: Dict[str, Any] = {"target": pt, "backendNodeId": bid}
+            if isinstance(bid, int):
+                desc = await svc.cdp(context, "DOM.describeNode", {"backendNodeId": bid})
+                node = (getattr(desc, "data", None) or {}).get("node") or {}
+                info["hit_tag"] = node.get("nodeName")
+                attrs = node.get("attributes") or []
+                amap = {attrs[i]: attrs[i + 1] for i in range(0, len(attrs) - 1, 2)}
+                if amap.get("id"):
+                    info["hit_id"] = amap["id"]
+            return info
+        except Exception:
+            return None
+
+    async def _capture_vspc_snapshot_raw(
+        self, svc: Any, context: Any,
+    ) -> tuple[Dict[int, Any], List[Any], Dict[int, Dict[int, int]]]:
+        """Extract VSPC layout bounds, paintOrder, & occluders via DOMSnapshot.captureSnapshot."""
+        from vspc.compiler import correlate_dom_snapshot
+
+        try:
+            res = await svc.cdp(
+                context,
+                "DOMSnapshot.captureSnapshot",
+                {
+                    "computedStyles": [],
+                    "includeDOMRects": True,
+                    "includePaintOrder": True,
+                    "includeBlendedBackgroundColors": True,
+                    "includeTextColorOpacities": True,
+                },
+            )
+            if not getattr(res, "success", False):
+                return {}, [], {}
+            data = getattr(res, "data", None)
+            return correlate_dom_snapshot(data)
+        except Exception:
+            return {}, [], {}
+
+    async def _capture_layout_bounds(self, svc: Any, context: Any) -> Dict[int, tuple]:
+        """Extract backendNodeId -> (x, y, w, h) rects via allow-listed DOMSnapshot.captureSnapshot."""
+        meta_by_backend, _, _ = await self._capture_vspc_snapshot_raw(svc, context)
+        return {bid: m.bounds for bid, m in meta_by_backend.items()}
+
+    async def _resolve_acted_node_ids(self, svc: Any, context: Any, selectors: Sequence[str]) -> Set[str]:
+        if not selectors:
+            return set()
+        try:
+            expr = (
+                "((sels) => {"
+                "  function keyOf(el) {"
+                "    if (!el) return '';"
+                "    if (el.id) return el.id;"
+                "    const parts = [];"
+                "    let cur = el;"
+                "    while (cur && cur.nodeType === 1 && cur !== document.body) {"
+                "      let ix = 1, sib = cur.previousElementSibling;"
+                "      while (sib) { if (sib.tagName === cur.tagName) ix++; sib = sib.previousElementSibling; }"
+                "      parts.unshift(cur.tagName.toLowerCase() + ':' + ix);"
+                "      cur = cur.parentElement;"
+                "    }"
+                "    return parts.join('/');"
+                "  }"
+                "  const out = [];"
+                "  for (const s of sels) { const el = document.querySelector(s); if (el) out.push(keyOf(el)); }"
+                "  return out;"
+                "})(%s)" % json.dumps(list(selectors))
+            )
+            res = await svc.cdp(context, "Runtime.evaluate", {"expression": expr, "returnByValue": True, "silent": True})
+            vals = _remote_value(res)
+            return {str(v) for v in vals if v} if isinstance(vals, list) else set()
+        except Exception:
+            return set()
+
+    async def _capture_until_snapshot(
+        self,
+        svc: Any,
+        context: Any,
+        scopes: Sequence[str],
+        ref_state: Optional[SnapshotState],
+    ) -> Dict[str, Any]:
+        """Collect URL, page text, role/name nodes, and keyed child states for scoped regions."""
+        resolved_selectors: Dict[str, str] = {}
+        for sc in scopes:
+            if sc.startswith("@") and ref_state is not None:
+                entry = ref_state.entries.get(sc[1:])
+                if entry and entry.selector:
+                    resolved_selectors[sc] = entry.selector
+                elif entry and entry.backend_node_id is not None:
+                    try:
+                        sel = await self._tag_backend_node(svc, context, int(entry.backend_node_id), label=sc)
+                        resolved_selectors[sc] = sel
+                    except Exception:
+                        pass
+            else:
+                resolved_selectors[sc] = sc
+        try:
+            expr = (
+                "((scopeMap) => {"
+                "  function keyOf(el) {"
+                "    if (!el) return '';"
+                "    if (el.id) return el.id;"
+                "    const parts = [];"
+                "    let cur = el;"
+                "    while (cur && cur.nodeType === 1 && cur !== document.body) {"
+                "      let ix = 1, sib = cur.previousElementSibling;"
+                "      while (sib) { if (sib.tagName === cur.tagName) ix++; sib = sib.previousElementSibling; }"
+                "      parts.unshift(cur.tagName.toLowerCase() + ':' + ix);"
+                "      cur = cur.parentElement;"
+                "    }"
+                "    return parts.join('/');"
+                "  }"
+                "  function ancestorsOf(el) {"
+                "    const a = []; let p = el.parentElement;"
+                "    while (p && p !== document.body) { a.push(keyOf(p)); p = p.parentElement; }"
+                "    return a;"
+                "  }"
+                "  const regions = {}; const region_text = {}; let view = null;"
+                "  for (const [label, sel] of Object.entries(scopeMap)) {"
+                "    const root = document.querySelector(sel);"
+                "    if (!root) continue;"
+                "    const map = {};"
+                "    const children = root.querySelectorAll('*');"
+                "    for (let i = 0; i < children.length && i < 200; i++) {"
+                "      const el = children[i];"
+                "      const k = keyOf(el);"
+                "      const rec = {tag: el.tagName.toLowerCase(), ancestors: ancestorsOf(el)};"
+                "      const txt = (el.textContent || '').trim();"
+                "      if (el.children.length === 0 && txt) rec.text = txt.slice(0, 120);"
+                "      if ('value' in el && typeof el.value === 'string' && el.value) rec.value = el.value.slice(0, 120);"
+                "      if ('checked' in el && typeof el.checked === 'boolean') rec.checked = el.checked;"
+                "      if (el.disabled) rec.disabled = true;"
+                "      map[k] = rec;"
+                "    }"
+                "    regions[label] = map;"
+                "    region_text[label] = (root.innerText || root.textContent || '').trim().slice(0, 4000);"
+                "    if (view === null) view = region_text[label];"
+                "  }"
+                "  const nodes = [];"
+                "  document.querySelectorAll('[role], button, a, input, select, textarea').forEach((el) => {"
+                "    if (nodes.length >= 150) return;"
+                "    const role = (el.getAttribute('role') || el.tagName.toLowerCase());"
+                "    const name = (el.getAttribute('aria-label') || el.innerText || el.value || '').trim().slice(0, 80);"
+                "    nodes.push({role, name});"
+                "  });"
+                "  return {url: location.href, page_text: (document.body ? document.body.innerText : '').slice(0, 8000), regions, region_text, nodes, view};"
+                "})(%s)" % json.dumps(resolved_selectors)
+            )
+            res = await svc.cdp(context, "Runtime.evaluate", {"expression": expr, "returnByValue": True, "silent": True})
+            val = _remote_value(res)
+            return val if isinstance(val, dict) else {"url": "", "page_text": "", "regions": {}, "region_text": {}, "nodes": []}
+        except Exception:
+            return {"url": "", "page_text": "", "regions": {}, "region_text": {}, "nodes": []}
+
+    async def _post_snapshot(self, svc: Any, handle: TabHandle, context: Any, *, settle: bool = True) -> SnapshotState:
         render, _ = await self._read_page(
             svc,
             context,
@@ -1336,7 +1940,7 @@ class McpAdapters:
             scope=None,
             max_bytes=DEFAULT_MAX_BYTES,
             previous=None,
-            settle=True,
+            settle=settle,
         )
         return render.state
 
@@ -1347,6 +1951,71 @@ def _fence(text: str, label: str) -> str:
     from comex_mcp.untrusted import fence
 
     return fence(text, label=label)
+
+
+#: Whether a snapshot's legacy text view carries a compact ref index.
+#:
+#: ``structuredContent`` always carries the machine form (refs + page_text); the text
+#: blocks exist for a client that reads only ``content``. Measured on real pages,
+#: re-rendering the whole accessibility tree there duplicated **51-61% of every
+#: snapshot's bytes** (30-link page: 6,367 B of 10,474 B was the same refs again).
+#:
+#: True  — one compact line per ref (`e1 button "Save" -> /save`): drops the
+#:         indentation, the ``StaticText`` lines and the JSON key overhead, and keeps
+#:         every element addressable for a content-only client. Residual cost on a
+#:         link-heavy page ~2.2 kB (mostly the hrefs).
+#: False — the header plus the page text only: the largest saving, but a client that
+#:         reads only ``content`` can no longer enumerate refs (it would have to fall
+#:         back to role+name addressing).
+SNAPSHOT_TEXT_INCLUDES_REF_INDEX = True
+
+
+def _snapshot_header(structured: Dict[str, Any]) -> str:
+    """One line that describes the observation without re-listing it."""
+    header = (f"COMEX snapshot {structured.get('url') or ''} gen={structured.get('generation')} "
+              f"nodes={structured.get('node_count')} refs={len(structured.get('refs') or [])} "
+              f"truncated={str(bool(structured.get('truncated'))).lower()}")
+    spill = structured.get("spilled_to")
+    if structured.get("truncated") and spill:
+        header += f" full-tree-spill={spill}"
+    return header
+
+
+def _compact_ref_line(entry: Dict[str, Any]) -> str:
+    """`e1 button "Save" (in row "iPhone 15")` — address, label, container.
+
+    Link targets are deliberately *not* repeated here. They are the single largest
+    field in ``refs`` (1,881 B of a 30-link page, 27% of the whole call) and the text
+    view exists so that a client which reads only ``content`` can still *address*
+    every element — reading the page is what ``page_text`` is for, and the machine
+    form always carries the hrefs.
+    """
+    parts = [str(entry.get("ref") or "?"), str(entry.get("role") or "generic")]
+    if entry.get("name"):
+        parts.append(f'"{entry["name"]}"')
+    if entry.get("context"):
+        parts.append(f"(in {entry['context']})")
+    if entry.get("center"):
+        parts.append(f"@({entry['center'][0]},{entry['center'][1]})")
+    if entry.get("rebound"):
+        parts.append("↺")
+    return " ".join(parts)
+
+
+def _snapshot_text_blocks(structured: Dict[str, Any], page_text: str) -> List[str]:
+    """
+    The ``content`` text blocks for a snapshot.
+
+    The reading channel is ``page_text``; the addressing channel is the ref index.
+    Neither needs the indented accessibility tree that used to be re-rendered here,
+    so it is not re-rendered (see :data:`SNAPSHOT_TEXT_INCLUDES_REF_INDEX`).
+    """
+    body = _snapshot_header(structured)
+    if SNAPSHOT_TEXT_INCLUDES_REF_INDEX:
+        index = "\n".join(_compact_ref_line(e) for e in (structured.get("refs") or []))
+        if index:
+            body = f"{body}\n{index}"
+    return [_fence(body, "SNAPSHOT"), _fence(page_text, "PAGE_TEXT")]
 
 
 def _extract_ax_nodes(data: Any) -> List[Dict[str, Any]]:
@@ -1522,6 +2191,105 @@ def _node_key(entry: Any) -> Any:
     return ("rn", getattr(entry, "role", ""), getattr(entry, "name", ""))
 
 
+def _diff_page_text(before_text: Optional[str], after_text: str, *, max_chars: int = 1200) -> str:
+    if not after_text:
+        return ""
+    if not before_text:
+        return after_text[:max_chars]
+    prev_lines = {ln.strip() for ln in before_text.splitlines() if ln.strip()}
+    added = [ln.strip() for ln in after_text.splitlines() if ln.strip() and ln.strip() not in prev_lines]
+    if not added:
+        return ""
+    return "\n".join(added)[:max_chars]
+
+
+def _act_text_lines(structured: Dict[str, Any]) -> List[str]:
+    lines: List[str] = []
+    steps = structured.get("steps") or []
+    head = f"act: {len(steps)} step(s), status={structured.get('status')}, verification={structured.get('verification')}"
+    st = structured.get("settle")
+    if isinstance(st, dict):
+        head += f", settle={st.get('reason')}({st.get('waited_ms')}ms)"
+    lines.append(head)
+
+    nav = structured.get("nav")
+    if isinstance(nav, dict):
+        if nav.get("url"):
+            lines.append(f"url: {nav['url']}" + (" [new_document]" if nav.get("new_document") else ""))
+        dlg = nav.get("dialog")
+        if isinstance(dlg, dict):
+            lines.append(f"dialog: {dlg.get('type')} {dlg.get('handled') or dlg.get('action')} ({dlg.get('message')})")
+
+    u = structured.get("until")
+    if isinstance(u, dict):
+        u_line = f"until: matched={u.get('matched')} waited={u.get('waited_ms')}ms timed_out={u.get('timed_out')}"
+        if u.get("heuristic"):
+            u_line += " heuristic=true"
+        lines.append(u_line)
+        if u.get("view"):
+            lines.append(f"until_view: {str(u['view'])[:600]}")
+
+    delta = structured.get("delta")
+    if isinstance(delta, dict):
+        dstatus = delta.get("status")
+        if dstatus == "no_effect":
+            ht = delta.get("hit_test") or {}
+            lines.append(f"delta: no_effect target={ht.get('target')} hit_tag={ht.get('hit_tag')} hit_id={ht.get('hit_id')}")
+        elif dstatus == "ok":
+            lines.append(f"delta: +{delta.get('added', 0)} ~{delta.get('changed', 0)} -{delta.get('removed', 0)}")
+            for n in (delta.get("added_nodes") or [])[:15]:
+                if isinstance(n, dict):
+                    extra = f' value="{n["value"]}"' if n.get("value") is not None else ""
+                    st_str = f" state={n['state']}" if n.get("state") else ""
+                    lines.append(f"  + {_compact_ref_line(n)}{extra}{st_str}")
+            for n in (delta.get("changed_nodes") or [])[:15]:
+                if isinstance(n, dict):
+                    extra = f' value="{n["value"]}"' if n.get("value") is not None else ""
+                    st_str = f" state={n['state']}" if n.get("state") else ""
+                    lines.append(f"  ~ {_compact_ref_line(n)}{extra}{st_str}")
+            for n in (delta.get("removed_nodes") or [])[:10]:
+                if isinstance(n, dict):
+                    lines.append(f"  - {n.get('role')} \"{n.get('name') or ''}\"")
+            for note in (delta.get("notes") or []):
+                lines.append(f"  ({note})")
+            if delta.get("text_added"):
+                lines.append(f"text_added:\n{delta['text_added']}")
+
+    if structured.get("expectations_failed"):
+        lines.append(f"expectations_failed: {structured['expectations_failed']}")
+    if structured.get("recovery"):
+        lines.append(f"recovery: {structured['recovery']}")
+    if structured.get("full_view"):
+        lines.append(str(structured["full_view"]))
+    elif structured.get("refs_fresh"):
+        lines.append("refs_fresh: " + " ".join(str(r) for r in structured["refs_fresh"][:50]))
+    return lines
+
+
+def _act_text_blocks(structured: Dict[str, Any]) -> List[str]:
+    body = "\n".join(_act_text_lines(structured))
+    if structured.get("untrusted"):
+        return [_fence(body, "ACT_RESULT")]
+    return [body]
+
+
+def _delta_priority(entry: Any) -> int:
+    role = (getattr(entry, "role", "") or "").lower()
+    if role in ("dialog", "alertdialog", "menu", "menuitem", "listbox"):
+        return 0
+    if role in ("alert", "status"):
+        return 1
+    if role in ("textbox", "searchbox", "combobox", "checkbox", "radio", "switch", "select"):
+        return 2
+    return 3
+
+
+def _bounds_shifted(a: Any, b: Any, threshold: int = 8) -> bool:
+    if a is None or b is None or a == b:
+        return False
+    return any(abs(int(x) - int(y)) > threshold for x, y in zip(a, b))
+
+
 def _compute_delta(before: Optional[SnapshotState], after: SnapshotState, limit: int) -> Dict[str, Any]:
     before_map: Dict[Any, Any] = {}
     if before is not None:
@@ -1533,19 +2301,52 @@ def _compute_delta(before: Optional[SnapshotState], after: SnapshotState, limit:
         entry = after.entries[ref]
         after_map[_node_key(entry)] = entry
 
-    added, removed, changed = [], [], []
+    added_scored: List[tuple] = []
+    removed_scored: List[tuple] = []
+    changed_scored: List[tuple] = []
     for key, entry in after_map.items():
+        prio = _delta_priority(entry)
         if key not in before_map:
-            added.append(entry.public())
+            added_scored.append((prio, entry.public()))
         else:
             old = before_map[key]
+            was: Dict[str, Any] = {}
             if (old.role, old.name) != (entry.role, entry.name):
-                changed.append({"ref": entry.ref, "role": entry.role, "name": entry.name, "was": {"role": old.role, "name": old.name}})
+                was["role"] = old.role
+                was["name"] = old.name
+            if old.value != entry.value:
+                was["value"] = old.value
+            if (old.state or {}) != (entry.state or {}):
+                was["state"] = dict(old.state or {})
+            if _bounds_shifted(old.bounds, entry.bounds):
+                was["bounds"] = list(old.bounds) if old.bounds is not None else None
+            if was:
+                item = entry.public()
+                item["was"] = was
+                # Value or state change gets elevated above plain layout jitter
+                c_prio = min(prio, 2) if ("value" in was or "state" in was or "name" in was) else prio
+                changed_scored.append((c_prio, item))
     for key, entry in before_map.items():
         if key not in after_map:
-            removed.append({"role": entry.role, "name": entry.name})
+            removed_scored.append((_delta_priority(entry), {"role": entry.role, "name": entry.name}))
 
-    return {
+    added_scored.sort(key=lambda x: x[0])
+    changed_scored.sort(key=lambda x: x[0])
+    removed_scored.sort(key=lambda x: x[0])
+
+    added = [x[1] for x in added_scored]
+    changed = [x[1] for x in changed_scored]
+    removed = [x[1] for x in removed_scored]
+
+    notes: List[str] = []
+    if len(added) > limit:
+        notes.append(f"+{len(added) - limit} more added")
+    if len(changed) > limit:
+        notes.append(f"+{len(changed) - limit} more changed")
+    if len(removed) > limit:
+        notes.append(f"+{len(removed) - limit} more removed")
+
+    out: Dict[str, Any] = {
         "status": "ok",
         "added": len(added),
         "removed": len(removed),
@@ -1556,3 +2357,6 @@ def _compute_delta(before: Optional[SnapshotState], after: SnapshotState, limit:
         "truncated": (len(added) + len(removed) + len(changed)) > limit,
         "untrusted": True,
     }
+    if notes:
+        out["notes"] = notes
+    return out

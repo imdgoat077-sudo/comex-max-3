@@ -125,7 +125,19 @@ _GRID = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 </div>
 </body></html>"""
 
-ROUTES = {"/form": _FORM, "/list": _LIST, "/grid": _GRID}
+#: Repeated, identically-named buttons in unnamed rows — the pattern a flat ref index
+#: cannot disambiguate on its own (a cart, a table of "Delete", a feed of "Like").
+_SHOP = """<!doctype html><html lang="en"><head><meta charset="utf-8">
+<title>Shop</title></head><body>
+<h1>Shop</h1>
+<ul id="products">
+""" + "".join(
+    f'  <li><span>Product {i}</span><button id="add{i}" type="button">Add to cart</button></li>\n'
+    for i in range(1, 13)
+) + """</ul>
+</body></html>"""
+
+ROUTES = {"/form": _FORM, "/list": _LIST, "/grid": _GRID, "/shop": _SHOP}
 
 
 class _FixtureHandler(BaseHTTPRequestHandler):

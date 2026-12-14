@@ -1,0 +1,38 @@
+<!doctype html>
+<meta charset="utf-8"><title>async_opponent</title>
+<!-- TESTS: until + fast/slow opponent. Query: ?delay=<ms> (default 1500), ?side=1.
+     delay=30   -> bot reply lands inside Stage 2; edge-triggered change vs PRE-dispatch baseline
+                   (excluding acted nodes) matches at once, waited_ms~0, no false timeout.
+     delay=1500 -> one act call waits ~1.5s via until, no extra LLM turn.
+     side=1     -> #clicks (inside #board) changes on every click even if the bot never moves.
+                   A change predicate on #board matches immediately and MUST carry heuristic:true.
+                   Semantic predicate to prefer: text /Bot played/ on #status.
+     Game over: status becomes "Game over" when no empty cell remains. -->
+<div id="board">
+  <div id="grid" style="display:grid;grid-template-columns:repeat(3,40px)"></div>
+  <span id="clicks"></span>
+</div>
+<p id="status">Your move</p>
+<script>
+const q = new URLSearchParams(location.search);
+const delay = +(q.get('delay') || 1500), side = q.get('side') === '1';
+const grid = document.getElementById('grid'), st = document.getElementById('status'),
+      ck = document.getElementById('clicks');
+let n = 0;
+const empty = () => [...grid.children].filter(b => b.textContent === '·');
+for (let r = 1; r <= 3; r++) for (let c = 1; c <= 3; c++) {
+  const b = document.createElement('button');
+  b.type = 'button'; b.id = 'r' + r + 'c' + c; b.setAttribute('aria-label', b.id); b.textContent = '·';
+  b.onclick = () => {
+    if (b.textContent !== '·') return;
+    b.textContent = 'X'; st.textContent = 'Bot thinking';
+    if (side) ck.textContent = ++n;
+    setTimeout(() => {
+      const e = empty();
+      if (!e.length) { st.textContent = 'Game over'; return; }
+      e[0].textContent = 'O'; st.textContent = 'Bot played ' + e[0].id;
+    }, delay);
+  };
+  grid.append(b);
+}
+</script>

@@ -490,3 +490,65 @@ async def test_workers_get_the_enforced_limits():
     assert seen["deadline_mono"] == 123.0 and seen["max_tool_calls"] == _as.WORKER_MAX_TOOL_CALLS
     assert result.llm_calls == 2 and result.avg_llm_ms == 1000.0 and result.tool_calls_count == 3
     assert result.stopped_early.startswith("the limit of 10")
+
+
+async def test_worker_uses_worker_model_name_override():
+    from langchain_core.messages import AIMessage
+    seen_models = []
+
+    def fake_make_llm(model_override=None):
+        seen_models.append(model_override)
+        llm = MagicMock()
+        llm.bind_tools.return_value = llm
+        llm.ainvoke = AsyncMock(return_value=AIMessage(content="ok", tool_calls=[]))
+        return llm
+
+    with patch.object(_as, "_make_llm", side_effect=fake_make_llm), \
+         patch.object(_as, "_make_agent_loop_context", return_value=MagicMock()), \
+         patch.object(_as, "_build_browser_tools", return_value=[]), \
+         patch.object(_as, "WORKER_MODEL_NAME", "ag/gemini-4-hydrogen-low"), \
+         patch.object(_as, "MODEL_NAME", "ag/gemini-4-hydrogen"):
+        await _as.execute_agent_loop(task="solo", default_cdp_url="http://x", use_graph=False)
+        await _as.execute_agent_loop(
+            task="worker", default_cdp_url="http://x", use_graph=False,
+            worker_id="w1", tab_id="t1", worker_token="tok",
+        )
+
+    assert seen_models == [None, "ag/gemini-4-hydrogen-low"]
+
+
+async def test_worker_stall_guard_nudges_at_3_and_stops_at_5():
+    from langchain_core.messages import AIMessage
+    from langchain_core.tools import tool
+
+    @tool
+    def browser_inspect() -> str:
+        """Inspect."""
+        return "STUCK #widgetHeader"
+
+    replies = [
+        AIMessage(content="", tool_calls=[{"name": "browser_inspect", "args": {}, "id": f"c{i}"}])
+        for i in range(5)
+    ] + [AIMessage(content="### Findings\n- stalled", tool_calls=[])]
+
+    seen_prompts = []
+
+    async def fake_ainvoke(msgs):
+        seen_prompts.append([str(m.content) for m in msgs])
+        return replies[len(seen_prompts) - 1]
+
+    llm = MagicMock()
+    llm.bind_tools.return_value = llm
+    llm.ainvoke = AsyncMock(side_effect=fake_ainvoke)
+
+    with patch.object(_as, "_make_llm", return_value=llm), \
+         patch.object(_as, "_make_agent_loop_context", return_value=MagicMock()), \
+         patch.object(_as, "_build_browser_tools", return_value=[browser_inspect]):
+        res = await _as.execute_agent_loop(
+            task="research", default_cdp_url="http://x", use_graph=False,
+            worker_id="w1", tab_id="t1", worker_token="tok", max_tool_calls=20,
+        )
+
+    assert any("[STALL DETECTED]" in c for c in seen_prompts[3])
+    assert res.metadata["stopped_early"] == "the page stayed unchanged across 5 consecutive reads"
+    assert res.metadata["tool_call_count"] == 5

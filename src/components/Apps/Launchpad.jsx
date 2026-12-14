@@ -95,11 +95,15 @@ function useTypedPlaceholder(phrases, active) {
  * Background dot grid on a canvas. Dots near the cursor brighten and take the
  * accent colour, a slow diagonal wave keeps it alive, and dots around the prompt
  * light up while it has focus. Flat dots only, no gradients.
+ *
+ * The canvas is measured when it is resized (and when the loop starts), never inside a frame, and the loop stops
+ * while `paused` is set: it is decoration, so it must not compete with a running agent for frames.
  */
-function DotField({ focused }) {
+function DotField({ focused, paused = false }) {
   const canvasRef = useRef(null);
   const focusRef = useRef(focused);
   focusRef.current = focused;
+  const startRef = useRef(0); // kept across pauses so the wave resumes where it stopped instead of fading in again
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -107,26 +111,38 @@ function DotField({ focused }) {
     const ctx = canvas.getContext('2d');
     const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const GAP = 26;
-    let width = 0;
-    let height = 0;
+    let geom = null; // the measurement the frame loop draws from
     let raf = 0;
     let glow = 0;
     const mouse = { x: -9999, y: -9999, sx: -9999, sy: -9999 };
-    const start = performance.now();
+    if (!startRef.current) startRef.current = performance.now();
+    const start = startRef.current;
+    const running = () => !paused && !document.hidden && !reduce;
+
+    const measure = () => {
+      const hostRect = host.getBoundingClientRect();
+      const pr = host.querySelector('.landing-prompt')?.getBoundingClientRect();
+      geom = {
+        width: hostRect.width,
+        height: hostRect.height,
+        left: hostRect.left,
+        top: hostRect.top,
+        px: pr ? pr.left - hostRect.left + pr.width / 2 : hostRect.width / 2,
+        py: pr ? pr.top - hostRect.top + pr.height / 2 : hostRect.height / 2,
+        pw: pr ? pr.width / 2 + 60 : 300,
+      };
+      return geom;
+    };
 
     const draw = (now) => {
+      if (!geom) measure();
+      const { width, height, px, py, pw } = geom;
       ctx.clearRect(0, 0, width, height);
       glow += ((focusRef.current ? 1 : 0) - glow) * 0.06;
       mouse.sx += (mouse.x - mouse.sx) * 0.18;
       mouse.sy += (mouse.y - mouse.sy) * 0.18;
       const t = reduce ? 0 : now - start;
       const intro = reduce ? 1 : Math.min(1, t / 900);
-      const promptEl = host.querySelector('.landing-prompt');
-      const hostRect = host.getBoundingClientRect();
-      const pr = promptEl?.getBoundingClientRect();
-      const px = pr ? pr.left - hostRect.left + pr.width / 2 : width / 2;
-      const py = pr ? pr.top - hostRect.top + pr.height / 2 : height / 2;
-      const pw = pr ? pr.width / 2 + 60 : 300;
 
       for (let y = GAP / 2; y < height; y += GAP) {
         for (let x = GAP / 2; x < width; x += GAP) {
@@ -146,33 +162,38 @@ function DotField({ focused }) {
           }
         }
       }
-      if (!reduce && !document.hidden) raf = requestAnimationFrame(draw);
+    };
+
+    // One frame: draw, then ask for the next only while the field is actually animating.
+    const loop = () => {
+      raf = 0;
+      draw(performance.now());
+      if (running()) raf = requestAnimationFrame(loop);
     };
 
     const resize = () => {
-      const rect = host.getBoundingClientRect();
+      const { width, height } = measure();
       const dpr = window.devicePixelRatio || 1;
-      width = rect.width;
-      height = rect.height;
       canvas.width = Math.round(width * dpr);
       canvas.height = Math.round(height * dpr);
       canvas.style.width = `${width}px`;
       canvas.style.height = `${height}px`;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      if (reduce) draw(performance.now());
+      if (reduce || paused) draw(performance.now());
     };
 
     const onMove = (e) => {
-      const rect = host.getBoundingClientRect();
-      mouse.x = e.clientX - rect.left;
-      mouse.y = e.clientY - rect.top;
+      if (!geom) measure();
+      mouse.x = e.clientX - geom.left;
+      mouse.y = e.clientY - geom.top;
       if (mouse.sx < -999) { mouse.sx = mouse.x; mouse.sy = mouse.y; }
-      if (reduce) draw(performance.now());
+      if (reduce && !paused) draw(performance.now());
     };
     const onLeave = () => { mouse.x = -9999; mouse.y = -9999; };
     const onVisibility = () => {
       cancelAnimationFrame(raf);
-      if (!document.hidden && !reduce) raf = requestAnimationFrame(draw);
+      raf = 0;
+      if (running()) raf = requestAnimationFrame(loop);
     };
 
     const observer = new ResizeObserver(resize);
@@ -181,7 +202,7 @@ function DotField({ focused }) {
     host.addEventListener('pointermove', onMove);
     host.addEventListener('pointerleave', onLeave);
     document.addEventListener('visibilitychange', onVisibility);
-    if (!reduce) raf = requestAnimationFrame(draw);
+    if (running()) raf = requestAnimationFrame(loop);
 
     return () => {
       cancelAnimationFrame(raf);
@@ -190,19 +211,30 @@ function DotField({ focused }) {
       host.removeEventListener('pointerleave', onLeave);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, []);
+  }, [paused]);
 
   return <canvas ref={canvasRef} className="landing-field" aria-hidden="true" />;
 }
 
-export default function Launchpad({ onNavigate, onOpenChat, onSubmitPrompt, history = [] }) {
+export default function Launchpad({ onNavigate, onOpenChat, onSubmitPrompt, history = [], paused = false }) {
   const [query, setQuery] = useState('');
   const [mode, setMode] = useState('single');
   const [focused, setFocused] = useState(false);
+  const [agentRunning, setAgentRunning] = useState(false);
   const inputRef = useRef(null);
+
+  // The launchpad is drawn by PageArea, which does not know about a run: the window announces it instead.
+  useEffect(() => {
+    const onAgentRun = (event) => setAgentRunning(Boolean(event.detail?.running));
+    window.addEventListener('comex-agent-run', onAgentRun);
+    return () => window.removeEventListener('comex-agent-run', onAgentRun);
+  }, []);
+
   const webUrl = normalizeWebUrl(query);
   const current = MODES[mode];
-  const typed = useTypedPlaceholder(current.typed, !query);
+  // Both pieces of decoration stop while a run is happening: the dot field's frame loop and the typing placeholder.
+  const fieldPaused = paused || agentRunning;
+  const typed = useTypedPlaceholder(current.typed, !query && !fieldPaused);
 
   const handleSubmit = (event) => {
     event.preventDefault();
@@ -227,7 +259,7 @@ export default function Launchpad({ onNavigate, onOpenChat, onSubmitPrompt, hist
 
   return (
     <main className="comet-landing">
-      <DotField focused={focused} />
+      <DotField focused={focused} paused={fieldPaused} />
 
       <section className="comet-landing-content" aria-labelledby="landing-title">
         <p className="landing-greeting">{todayLabel()}</p>

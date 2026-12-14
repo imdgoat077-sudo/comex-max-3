@@ -49,11 +49,16 @@ def test_skill_storage_and_domain_lookup(graph_store):
     )
     assert s2.startswith("skl_")
 
-    # 2. Find skills for domain
+    # 2. Find skills for domain (strict domain-only by default; wildcard '*' requires explicit opt-in)
     domain_skills = graph_store.find_skills_for_domain("amazon.in")
     names = [s["name"] for s in domain_skills]
     assert "amazon-bypass-overlay" in names
-    assert "generic-scroll" in names
+    assert "generic-scroll" not in names
+
+    with_wildcards = graph_store.find_skills_for_domain("amazon.in", include_wildcard=True)
+    wildcard_names = [s["name"] for s in with_wildcards]
+    assert "amazon-bypass-overlay" in wildcard_names
+    assert "generic-scroll" in wildcard_names
 
     # 3. Search via FTS
     results = graph_store.search_memory(query="Dismisses prime", domain="SKILLS")

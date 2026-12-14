@@ -1,0 +1,8 @@
+<!doctype html>
+<meta charset="utf-8"><title>plain_input</title>
+<!-- TESTS: typing changes .value only; no DOM mutation fires.
+     EXPECT: type into #name or #notes -> ok (value readback / input listener), never no_effect.
+     CONTROL: #noop does nothing -> no_effect at ~T_first, with hit-test info. -->
+<label>Name <input id="name"></label>
+<label>Notes <textarea id="notes"></textarea></label>
+<button id="noop" type="button">Do nothing</button>

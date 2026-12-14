@@ -1,0 +1,12 @@
+<!doctype html>
+<meta charset="utf-8"><title>scroll</title>
+<!-- TESTS: scrolling changes scrollY / scrollTop with zero DOM mutations.
+     EXPECT: scroll act -> ok with the new scroll position reported; the no_effect
+     short-circuit is skipped for scroll. Test both window scroll and #box scroll. -->
+<h2 id="top">Top</h2>
+<div id="box" style="height:150px;overflow:auto;border:1px solid">
+  <div style="height:1500px;display:flex;align-items:flex-end"><b id="inner-end">inner end</b></div>
+</div>
+<div style="height:4000px"></div>
+<h2 id="bottom">Bottom</h2>
+<button id="deep" type="button">Deep button</button>

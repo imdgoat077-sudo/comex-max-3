@@ -418,7 +418,12 @@ async def test_snapshot_renders_refs_and_fences_untrusted_text(tmp_path):
     assert refs.get("e1") == "button" and refs.get("e2") == "textbox"
     # page text must arrive fenced as untrusted data with a nonce
     text = result["content"][0]["text"]
-    assert "UNTRUSTED A11Y_TREE START" in text and "END" in text
+    assert "UNTRUSTED SNAPSHOT START" in text and "END" in text
+    # ...and the ref index must be addressable from it (V3: the text view keeps the
+    # refs, but must not re-render the indented tree that structuredContent already
+    # carries — see tests/test_velocity_turns.py, "V3 — the snapshot payload diet").
+    assert "e1 button" in text and "Submit" in text
+    assert not any(line.startswith(("  ", "- ")) for line in text.splitlines())
 
 
 async def test_snapshot_never_touches_raw_cdp_outside_allowlist(tmp_path):

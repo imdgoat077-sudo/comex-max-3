@@ -1,0 +1,34 @@
+<!doctype html>
+<meta charset="utf-8"><title>batch_form</title>
+<!-- TESTS: 10-field batch with one late-appearing field.
+     EXPECT: stage1+stage2+diff run ONCE at batch end (not 10x T_first). #f5 is created 250ms
+     after #f4 receives input; late_bind (<=300ms) resolves it. Total extra wait ~ one settle + 250ms. -->
+<form id="form" onsubmit="return false">
+  <div><label>F1 <input id="f1"></label></div>
+  <div><label>F2 <input id="f2"></label></div>
+  <div><label>F3 <input id="f3"></label></div>
+  <div><label>F4 <input id="f4"></label></div>
+  <div id="slot"></div>
+  <div><label>F6 <input id="f6"></label></div>
+  <div><label>F7 <input id="f7"></label></div>
+  <div><label>F8 <input id="f8"></label></div>
+  <div><label>F9 <input id="f9"></label></div>
+  <div><label>F10 <input id="f10"></label></div>
+  <button id="submit" type="button">Submit</button>
+</form>
+<p id="result"></p>
+<script>
+let made = false;
+document.getElementById('f4').addEventListener('input', () => {
+  if (made) return; made = true;
+  setTimeout(() => {
+    const d = document.createElement('div');
+    d.innerHTML = '<label>F5 <input id="f5"></label>';
+    document.getElementById('slot').append(d);
+  }, 250);
+});
+document.getElementById('submit').onclick = () => {
+  document.getElementById('result').textContent =
+    [...document.querySelectorAll('input')].map(i => i.id + '=' + i.value).join('|');
+};
+</script>

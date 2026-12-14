@@ -1,0 +1,329 @@
+{
+  "generated_at": "2026-12-09T16:20:37",
+  "model": "gemini-3.5-flash-lite",
+  "trials_per_task": 3,
+  "runs": 15,
+  "success_count": 5,
+  "total_acts": 15,
+  "total_snapshots": 37,
+  "total_snapshot_after_act": 7,
+  "snapshot_after_act_rate": 0.4667,
+  "acts_per_task_median": 1,
+  "turns_per_task_median": 10,
+  "wall_ms_p50": 40947.6,
+  "wall_ms_p90": 69550.5,
+  "rows": [
+    {
+      "task_id": "open_third_result_fill_form_readback",
+      "trial": 1,
+      "success": true,
+      "reason": "all present",
+      "wall_ms": 40947.6,
+      "turns": 8,
+      "acts": 0,
+      "snapshots": 3,
+      "snap_after_act": 0,
+      "tool_seq": [
+        "tab",
+        "run",
+        "snapshot",
+        "run",
+        "snapshot",
+        "run",
+        "snapshot"
+      ]
+    },
+    {
+      "task_id": "open_third_result_fill_form_readback",
+      "trial": 2,
+      "success": false,
+      "reason": "empty final answer",
+      "wall_ms": 62912.1,
+      "turns": 12,
+      "acts": 0,
+      "snapshots": 4,
+      "snap_after_act": 0,
+      "tool_seq": [
+        "tab",
+        "run",
+        "run",
+        "snapshot",
+        "run",
+        "run",
+        "snapshot",
+        "run",
+        "snapshot",
+        "run",
+        "snapshot",
+        "run"
+      ]
+    },
+    {
+      "task_id": "open_third_result_fill_form_readback",
+      "trial": 3,
+      "success": false,
+      "reason": "empty final answer",
+      "wall_ms": 33941.4,
+      "turns": 12,
+      "acts": 4,
+      "snapshots": 5,
+      "snap_after_act": 3,
+      "tool_seq": [
+        "tab",
+        "run",
+        "snapshot",
+        "run",
+        "snapshot",
+        "act",
+        "snapshot",
+        "act",
+        "snapshot",
+        "act",
+        "snapshot",
+        "act"
+      ]
+    },
+    {
+      "task_id": "paginate_extract",
+      "trial": 1,
+      "success": true,
+      "reason": "all present",
+      "wall_ms": 32014.9,
+      "turns": 5,
+      "acts": 1,
+      "snapshots": 1,
+      "snap_after_act": 0,
+      "tool_seq": [
+        "tab",
+        "run",
+        "snapshot",
+        "act"
+      ]
+    },
+    {
+      "task_id": "paginate_extract",
+      "trial": 2,
+      "success": true,
+      "reason": "all present",
+      "wall_ms": 8864.9,
+      "turns": 5,
+      "acts": 1,
+      "snapshots": 1,
+      "snap_after_act": 0,
+      "tool_seq": [
+        "tab",
+        "run",
+        "snapshot",
+        "act"
+      ]
+    },
+    {
+      "task_id": "paginate_extract",
+      "trial": 3,
+      "success": true,
+      "reason": "all present",
+      "wall_ms": 12812.7,
+      "turns": 7,
+      "acts": 0,
+      "snapshots": 2,
+      "snap_after_act": 0,
+      "tool_seq": [
+        "tab",
+        "run",
+        "run",
+        "snapshot",
+        "run",
+        "snapshot"
+      ]
+    },
+    {
+      "task_id": "login_form",
+      "trial": 1,
+      "success": false,
+      "reason": "HTTP 503: [{\n  \"error\": {\n    \"code\": 503,\n    \"message\": \"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.\",\n    \"status\": \"UNAVAILABLE\"\n  }\n}\n]",
+      "wall_ms": 96441.5,
+      "turns": 6,
+      "acts": 0,
+      "snapshots": 2,
+      "snap_after_act": 0,
+      "tool_seq": [
+        "tab",
+        "run",
+        "snapshot",
+        "run",
+        "snapshot"
+      ]
+    },
+    {
+      "task_id": "login_form",
+      "trial": 2,
+      "success": false,
+      "reason": "empty final answer",
+      "wall_ms": 68717.6,
+      "turns": 10,
+      "acts": 0,
+      "snapshots": 4,
+      "snap_after_act": 0,
+      "tool_seq": [
+        "tab",
+        "run",
+        "run",
+        "snapshot",
+        "run",
+        "snapshot",
+        "run",
+        "snapshot",
+        "run",
+        "snapshot"
+      ]
+    },
+    {
+      "task_id": "login_form",
+      "trial": 3,
+      "success": false,
+      "reason": "HTTP 503: [{\n  \"error\": {\n    \"code\": 503,\n    \"message\": \"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.\",\n    \"status\": \"UNAVAILABLE\"\n  }\n}\n]",
+      "wall_ms": 46148.3,
+      "turns": 8,
+      "acts": 2,
+      "snapshots": 1,
+      "snap_after_act": 0,
+      "tool_seq": [
+        "tab",
+        "run",
+        "run",
+        "snapshot",
+        "act",
+        "act",
+        "run"
+      ]
+    },
+    {
+      "task_id": "hover_reveal_menu",
+      "trial": 1,
+      "success": false,
+      "reason": "empty final answer",
+      "wall_ms": 45307.2,
+      "turns": 10,
+      "acts": 1,
+      "snapshots": 2,
+      "snap_after_act": 0,
+      "tool_seq": [
+        "tab",
+        "run",
+        "snapshot",
+        "run",
+        "run",
+        "run",
+        "run",
+        "run",
+        "snapshot",
+        "act"
+      ]
+    },
+    {
+      "task_id": "hover_reveal_menu",
+      "trial": 2,
+      "success": true,
+      "reason": "all present",
+      "wall_ms": 69550.5,
+      "turns": 10,
+      "acts": 3,
+      "snapshots": 3,
+      "snap_after_act": 2,
+      "tool_seq": [
+        "tab",
+        "run",
+        "snapshot",
+        "act",
+        "snapshot",
+        "act",
+        "run",
+        "snapshot",
+        "act"
+      ]
+    },
+    {
+      "task_id": "hover_reveal_menu",
+      "trial": 3,
+      "success": false,
+      "reason": "empty final answer",
+      "wall_ms": 9853.4,
+      "turns": 2,
+      "acts": 0,
+      "snapshots": 0,
+      "snap_after_act": 0,
+      "tool_seq": [
+        "tab"
+      ]
+    },
+    {
+      "task_id": "long_scroll_list",
+      "trial": 1,
+      "success": false,
+      "reason": "empty final answer",
+      "wall_ms": 42016.7,
+      "turns": 10,
+      "acts": 1,
+      "snapshots": 4,
+      "snap_after_act": 1,
+      "tool_seq": [
+        "tab",
+        "run",
+        "snapshot",
+        "run",
+        "snapshot",
+        "run",
+        "run",
+        "snapshot",
+        "act",
+        "snapshot"
+      ]
+    },
+    {
+      "task_id": "long_scroll_list",
+      "trial": 2,
+      "success": false,
+      "reason": "empty final answer",
+      "wall_ms": 40203.4,
+      "turns": 10,
+      "acts": 1,
+      "snapshots": 1,
+      "snap_after_act": 0,
+      "tool_seq": [
+        "tab",
+        "run",
+        "run",
+        "run",
+        "run",
+        "run",
+        "run",
+        "snapshot",
+        "act",
+        "run"
+      ]
+    },
+    {
+      "task_id": "long_scroll_list",
+      "trial": 3,
+      "success": false,
+      "reason": "empty final answer",
+      "wall_ms": 32880.4,
+      "turns": 10,
+      "acts": 1,
+      "snapshots": 4,
+      "snap_after_act": 1,
+      "tool_seq": [
+        "tab",
+        "run",
+        "snapshot",
+        "act",
+        "run",
+        "snapshot",
+        "snapshot",
+        "run",
+        "snapshot",
+        "run"
+      ]
+    }
+  ]
+}

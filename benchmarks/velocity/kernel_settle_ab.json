@@ -1,0 +1,470 @@
+{
+  "generated_at": "2026-12-09T17:38:06",
+  "trials_per_fixture": 20,
+  "arms": {
+    "two_stage": {
+      "mode": "two_stage",
+      "trials_per_fixture": 20,
+      "views": {
+        "visible": {
+          "plain_input": {
+            "trials": 20,
+            "errors": 0,
+            "act_p50_ms": 204.7,
+            "act_p90_ms": 210.3,
+            "noop_p50_ms": 519.0,
+            "noop_p90_ms": 523.2,
+            "false_no_effect": 0,
+            "false_no_effect_denom": 40,
+            "false_no_effect_rate": 0.0,
+            "false_settle": 0,
+            "false_settle_rate": 0.0
+          },
+          "checkbox_select": {
+            "trials": 20,
+            "errors": 0,
+            "act_p50_ms": 365.6,
+            "act_p90_ms": 372.0,
+            "noop_p50_ms": 518.7,
+            "noop_p90_ms": 521.0,
+            "false_no_effect": 0,
+            "false_no_effect_denom": 40,
+            "false_no_effect_rate": 0.0,
+            "false_settle": 0,
+            "false_settle_rate": 0.0
+          },
+          "scroll": {
+            "trials": 20,
+            "errors": 0,
+            "act_p50_ms": 232.5,
+            "act_p90_ms": 241.7,
+            "noop_p50_ms": null,
+            "noop_p90_ms": null,
+            "false_no_effect": 0,
+            "false_no_effect_denom": 20,
+            "false_no_effect_rate": 0.0,
+            "false_settle": 0,
+            "false_settle_rate": 0.0
+          },
+          "confirm_dialog": {
+            "trials": 20,
+            "errors": 0,
+            "act_p50_ms": 370.0,
+            "act_p90_ms": 376.8,
+            "noop_p50_ms": null,
+            "noop_p90_ms": null,
+            "false_no_effect": 0,
+            "false_no_effect_denom": 20,
+            "false_no_effect_rate": 0.0,
+            "false_settle": 0,
+            "false_settle_rate": 0.0
+          },
+          "batch_form": {
+            "trials": 20,
+            "errors": 0,
+            "act_p50_ms": 1428.1,
+            "act_p90_ms": 1432.9,
+            "noop_p50_ms": null,
+            "noop_p90_ms": null,
+            "false_no_effect": 0,
+            "false_no_effect_denom": 20,
+            "false_no_effect_rate": 0.0,
+            "false_settle": 0,
+            "false_settle_rate": 0.0
+          },
+          "hidden_tab": {
+            "trials": 20,
+            "errors": 0,
+            "act_p50_ms": 340.3,
+            "act_p90_ms": 348.9,
+            "noop_p50_ms": null,
+            "noop_p90_ms": null,
+            "false_no_effect": 0,
+            "false_no_effect_denom": 20,
+            "false_no_effect_rate": 0.0,
+            "false_settle": 0,
+            "false_settle_rate": 0.0
+          },
+          "ticker_noise": {
+            "trials": 20,
+            "errors": 0,
+            "act_p50_ms": 415.8,
+            "act_p90_ms": 422.9,
+            "noop_p50_ms": null,
+            "noop_p90_ms": null,
+            "false_no_effect": 0,
+            "false_no_effect_denom": 20,
+            "false_no_effect_rate": 0.0,
+            "false_settle": 0,
+            "false_settle_rate": 0.0
+          },
+          "async_opp_30ms": {
+            "trials": 20,
+            "true_delay_ms": 30,
+            "matched_ok": 20,
+            "heuristic_ok": 20,
+            "until_waited_p50_ms": 3.3,
+            "until_waited_p90_ms": 4.2,
+            "act_p50_ms": 249.5,
+            "act_p90_ms": 278.4
+          },
+          "async_opp_1500ms": {
+            "trials": 20,
+            "true_delay_ms": 1500,
+            "matched_ok": 20,
+            "heuristic_ok": 20,
+            "until_waited_p50_ms": 1308.7,
+            "until_waited_p90_ms": 1317.9,
+            "act_p50_ms": 1540.8,
+            "act_p90_ms": 1544.9
+          },
+          "async_opp_side1_heuristic": {
+            "trials": 20,
+            "true_delay_ms": 800,
+            "matched_ok": 20,
+            "heuristic_ok": 20,
+            "until_waited_p50_ms": 3.1,
+            "until_waited_p90_ms": 4.1,
+            "act_p50_ms": 231.4,
+            "act_p90_ms": 245.1
+          },
+          "async_opp_side1_semantic": {
+            "trials": 20,
+            "true_delay_ms": 800,
+            "matched_ok": 20,
+            "heuristic_ok": 20,
+            "until_waited_p50_ms": 612.2,
+            "until_waited_p90_ms": 622.0,
+            "act_p50_ms": 839.4,
+            "act_p90_ms": 844.2
+          }
+        },
+        "hidden": {
+          "plain_input": {
+            "trials": 20,
+            "errors": 0,
+            "act_p50_ms": 204.2,
+            "act_p90_ms": 214.0,
+            "noop_p50_ms": 519.3,
+            "noop_p90_ms": 523.4,
+            "false_no_effect": 0,
+            "false_no_effect_denom": 40,
+            "false_no_effect_rate": 0.0,
+            "false_settle": 0,
+            "false_settle_rate": 0.0
+          },
+          "checkbox_select": {
+            "trials": 20,
+            "errors": 0,
+            "act_p50_ms": 360.3,
+            "act_p90_ms": 366.8,
+            "noop_p50_ms": 520.6,
+            "noop_p90_ms": 522.7,
+            "false_no_effect": 0,
+            "false_no_effect_denom": 40,
+            "false_no_effect_rate": 0.0,
+            "false_settle": 0,
+            "false_settle_rate": 0.0
+          },
+          "scroll": {
+            "trials": 20,
+            "errors": 0,
+            "act_p50_ms": 235.5,
+            "act_p90_ms": 242.8,
+            "noop_p50_ms": null,
+            "noop_p90_ms": null,
+            "false_no_effect": 0,
+            "false_no_effect_denom": 20,
+            "false_no_effect_rate": 0.0,
+            "false_settle": 0,
+            "false_settle_rate": 0.0
+          },
+          "confirm_dialog": {
+            "trials": 20,
+            "errors": 0,
+            "act_p50_ms": 342.9,
+            "act_p90_ms": 354.9,
+            "noop_p50_ms": null,
+            "noop_p90_ms": null,
+            "false_no_effect": 0,
+            "false_no_effect_denom": 20,
+            "false_no_effect_rate": 0.0,
+            "false_settle": 0,
+            "false_settle_rate": 0.0
+          },
+          "batch_form": {
+            "trials": 20,
+            "errors": 0,
+            "act_p50_ms": 1433.3,
+            "act_p90_ms": 1445.9,
+            "noop_p50_ms": null,
+            "noop_p90_ms": null,
+            "false_no_effect": 0,
+            "false_no_effect_denom": 20,
+            "false_no_effect_rate": 0.0,
+            "false_settle": 0,
+            "false_settle_rate": 0.0
+          },
+          "hidden_tab": {
+            "trials": 20,
+            "errors": 0,
+            "act_p50_ms": 342.1,
+            "act_p90_ms": 350.3,
+            "noop_p50_ms": null,
+            "noop_p90_ms": null,
+            "false_no_effect": 0,
+            "false_no_effect_denom": 20,
+            "false_no_effect_rate": 0.0,
+            "false_settle": 0,
+            "false_settle_rate": 0.0
+          },
+          "ticker_noise": {
+            "trials": 20,
+            "errors": 0,
+            "act_p50_ms": 416.7,
+            "act_p90_ms": 423.5,
+            "noop_p50_ms": null,
+            "noop_p90_ms": null,
+            "false_no_effect": 0,
+            "false_no_effect_denom": 20,
+            "false_no_effect_rate": 0.0,
+            "false_settle": 0,
+            "false_settle_rate": 0.0
+          },
+          "async_opp_30ms": {
+            "trials": 20,
+            "true_delay_ms": 30,
+            "matched_ok": 20,
+            "heuristic_ok": 20,
+            "until_waited_p50_ms": 3.4,
+            "until_waited_p90_ms": 3.9,
+            "act_p50_ms": 271.8,
+            "act_p90_ms": 283.4
+          },
+          "async_opp_1500ms": {
+            "trials": 20,
+            "true_delay_ms": 1500,
+            "matched_ok": 20,
+            "heuristic_ok": 20,
+            "until_waited_p50_ms": 1311.6,
+            "until_waited_p90_ms": 1319.0,
+            "act_p50_ms": 1542.5,
+            "act_p90_ms": 1546.7
+          },
+          "async_opp_side1_heuristic": {
+            "trials": 20,
+            "true_delay_ms": 800,
+            "matched_ok": 20,
+            "heuristic_ok": 20,
+            "until_waited_p50_ms": 3.6,
+            "until_waited_p90_ms": 4.4,
+            "act_p50_ms": 230.7,
+            "act_p90_ms": 238.9
+          },
+          "async_opp_side1_semantic": {
+            "trials": 20,
+            "true_delay_ms": 800,
+            "matched_ok": 20,
+            "heuristic_ok": 20,
+            "until_waited_p50_ms": 612.7,
+            "until_waited_p90_ms": 619.3,
+            "act_p50_ms": 839.3,
+            "act_p90_ms": 842.7
+          }
+        }
+      }
+    },
+    "legacy": {
+      "mode": "legacy",
+      "trials_per_fixture": 20,
+      "views": {
+        "visible": {
+          "plain_input": {
+            "trials": 20,
+            "errors": 0,
+            "act_p50_ms": 320.6,
+            "act_p90_ms": 325.8,
+            "noop_p50_ms": 449.7,
+            "noop_p90_ms": 455.3,
+            "false_no_effect": 20,
+            "false_no_effect_denom": 40,
+            "false_no_effect_rate": 0.5,
+            "false_settle": 0,
+            "false_settle_rate": 0.0
+          },
+          "checkbox_select": {
+            "trials": 20,
+            "errors": 0,
+            "act_p50_ms": 532.2,
+            "act_p90_ms": 535.1,
+            "noop_p50_ms": 445.5,
+            "noop_p90_ms": 455.5,
+            "false_no_effect": 20,
+            "false_no_effect_denom": 40,
+            "false_no_effect_rate": 0.5,
+            "false_settle": 0,
+            "false_settle_rate": 0.0
+          },
+          "scroll": {
+            "trials": 20,
+            "errors": 0,
+            "act_p50_ms": 510.9,
+            "act_p90_ms": 520.0,
+            "noop_p50_ms": null,
+            "noop_p90_ms": null,
+            "false_no_effect": 20,
+            "false_no_effect_denom": 20,
+            "false_no_effect_rate": 1.0,
+            "false_settle": 0,
+            "false_settle_rate": 0.0
+          },
+          "confirm_dialog": {
+            "trials": 20,
+            "errors": 0,
+            "act_p50_ms": 482.8,
+            "act_p90_ms": 488.8,
+            "noop_p50_ms": null,
+            "noop_p90_ms": null,
+            "false_no_effect": 0,
+            "false_no_effect_denom": 20,
+            "false_no_effect_rate": 0.0,
+            "false_settle": 0,
+            "false_settle_rate": 0.0
+          },
+          "batch_form": {
+            "trials": 20,
+            "errors": 20,
+            "act_p50_ms": 321.5,
+            "act_p90_ms": 332.8,
+            "noop_p50_ms": null,
+            "noop_p90_ms": null,
+            "false_no_effect": 0,
+            "false_no_effect_denom": 20,
+            "false_no_effect_rate": 0.0,
+            "false_settle": 0,
+            "false_settle_rate": 0.0
+          },
+          "hidden_tab": {
+            "trials": 20,
+            "errors": 0,
+            "act_p50_ms": 444.6,
+            "act_p90_ms": 448.7,
+            "noop_p50_ms": null,
+            "noop_p90_ms": null,
+            "false_no_effect": 0,
+            "false_no_effect_denom": 20,
+            "false_no_effect_rate": 0.0,
+            "false_settle": 0,
+            "false_settle_rate": 0.0
+          },
+          "ticker_noise": {
+            "trials": 20,
+            "errors": 0,
+            "act_p50_ms": 530.4,
+            "act_p90_ms": 535.2,
+            "noop_p50_ms": null,
+            "noop_p90_ms": null,
+            "false_no_effect": 0,
+            "false_no_effect_denom": 20,
+            "false_no_effect_rate": 0.0,
+            "false_settle": 0,
+            "false_settle_rate": 0.0
+          }
+        },
+        "hidden": {
+          "plain_input": {
+            "trials": 20,
+            "errors": 0,
+            "act_p50_ms": 321.7,
+            "act_p90_ms": 329.1,
+            "noop_p50_ms": 448.1,
+            "noop_p90_ms": 453.6,
+            "false_no_effect": 20,
+            "false_no_effect_denom": 40,
+            "false_no_effect_rate": 0.5,
+            "false_settle": 0,
+            "false_settle_rate": 0.0
+          },
+          "checkbox_select": {
+            "trials": 20,
+            "errors": 0,
+            "act_p50_ms": 528.4,
+            "act_p90_ms": 544.1,
+            "noop_p50_ms": 447.5,
+            "noop_p90_ms": 454.2,
+            "false_no_effect": 20,
+            "false_no_effect_denom": 40,
+            "false_no_effect_rate": 0.5,
+            "false_settle": 0,
+            "false_settle_rate": 0.0
+          },
+          "scroll": {
+            "trials": 20,
+            "errors": 0,
+            "act_p50_ms": 514.9,
+            "act_p90_ms": 521.6,
+            "noop_p50_ms": null,
+            "noop_p90_ms": null,
+            "false_no_effect": 20,
+            "false_no_effect_denom": 20,
+            "false_no_effect_rate": 1.0,
+            "false_settle": 0,
+            "false_settle_rate": 0.0
+          },
+          "confirm_dialog": {
+            "trials": 20,
+            "errors": 0,
+            "act_p50_ms": 465.2,
+            "act_p90_ms": 466.6,
+            "noop_p50_ms": null,
+            "noop_p90_ms": null,
+            "false_no_effect": 0,
+            "false_no_effect_denom": 20,
+            "false_no_effect_rate": 0.0,
+            "false_settle": 0,
+            "false_settle_rate": 0.0
+          },
+          "batch_form": {
+            "trials": 20,
+            "errors": 20,
+            "act_p50_ms": 327.5,
+            "act_p90_ms": 331.3,
+            "noop_p50_ms": null,
+            "noop_p90_ms": null,
+            "false_no_effect": 0,
+            "false_no_effect_denom": 20,
+            "false_no_effect_rate": 0.0,
+            "false_settle": 0,
+            "false_settle_rate": 0.0
+          },
+          "hidden_tab": {
+            "trials": 20,
+            "errors": 0,
+            "act_p50_ms": 445.9,
+            "act_p90_ms": 448.7,
+            "noop_p50_ms": null,
+            "noop_p90_ms": null,
+            "false_no_effect": 0,
+            "false_no_effect_denom": 20,
+            "false_no_effect_rate": 0.0,
+            "false_settle": 0,
+            "false_settle_rate": 0.0
+          },
+          "ticker_noise": {
+            "trials": 20,
+            "errors": 0,
+            "act_p50_ms": 530.3,
+            "act_p90_ms": 533.1,
+            "noop_p50_ms": null,
+            "noop_p90_ms": null,
+            "false_no_effect": 0,
+            "false_no_effect_denom": 20,
+            "false_no_effect_rate": 0.0,
+            "false_settle": 0,
+            "false_settle_rate": 0.0
+          }
+        }
+      }
+    }
+  }
+}

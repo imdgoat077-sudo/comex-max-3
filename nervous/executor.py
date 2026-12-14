@@ -84,10 +84,12 @@ class SelectorClickExecutor:
             raise RuntimeError(f"Pre-scroll validation failed: {fail_reason.value}")
 
         # ── Step 2: Actuator scroll ────────────────────────────────────
+        send_kw: Dict[str, Any] = {"session_id": binding.session_id} if binding.session_id else {}
         try:
             await self._cdp.send(
                 "DOM.scrollIntoViewIfNeeded",
                 {"backendNodeId": binding.backend_node_id},
+                **send_kw,
             )
         except Exception as e:
             logger.warning("DOM.scrollIntoViewIfNeeded failed: %s", e)
@@ -106,6 +108,7 @@ class SelectorClickExecutor:
             box_res = await self._cdp.send(
                 "DOM.getBoxModel",
                 {"backendNodeId": binding.backend_node_id},
+                **send_kw,
             )
         except Exception as e:
             logger.warning("DOM.getBoxModel failed: %s", e)
@@ -119,8 +122,12 @@ class SelectorClickExecutor:
         # Quad points: [x1, y1, x2, y2, x3, y3, x4, y4]
         xs = [border_quad[0], border_quad[2], border_quad[4], border_quad[6]]
         ys = [border_quad[1], border_quad[3], border_quad[5], border_quad[7]]
-        target_x = sum(xs) / 4.0
-        target_y = sum(ys) / 4.0
+        if binding.session_id and binding.bounding_box and binding.bounding_box.get("width", 0) > 0:
+            target_x = float(binding.bounding_box["x"]) + float(binding.bounding_box["width"]) / 2.0
+            target_y = float(binding.bounding_box["y"]) + float(binding.bounding_box["height"]) / 2.0
+        else:
+            target_x = sum(xs) / 4.0
+            target_y = sum(ys) / 4.0
 
         await self._require_on_screen(target_x, target_y)
 
@@ -179,7 +186,7 @@ class SelectorClickExecutor:
 
             # Focus the target element
             try:
-                await self._cdp.send("DOM.focus", {"backendNodeId": binding.backend_node_id})
+                await self._cdp.send("DOM.focus", {"backendNodeId": binding.backend_node_id}, **send_kw)
             except Exception:
                 pass
 

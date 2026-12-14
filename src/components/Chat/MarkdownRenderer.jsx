@@ -163,9 +163,22 @@ function renderInline(text, keyPrefix = 'i') {
   return out;
 }
 
+// Parsing a reply and running the inline regexes over it is pure for a given string, so the result is cached by block
+// text: a parent re-render while the answer streams elsewhere must not walk the whole answer again.
+const inlineCache = new Map();
+function inlineNodes(text, keyPrefix = 'i') {
+  const key = `${keyPrefix}\u0000${text}`;
+  const cached = inlineCache.get(key);
+  if (cached) return cached;
+  const nodes = renderInline(text, keyPrefix);
+  if (inlineCache.size > 400) inlineCache.clear(); // a chat rebuilds nodes per message; keep the last few replies
+  inlineCache.set(key, nodes);
+  return nodes;
+}
+
 const NUMERIC_CELL = /^[-+]?[₹$€£¥]?\s?\d[\d,]*(\.\d+)?\s?(%|[kKmMbB]|x|ms|s)?$/;
 
-function MarkdownTable({ block }) {
+const MarkdownTable = React.memo(function MarkdownTable({ block }) {
   const [copied, setCopied] = useState(false);
   const columns = block.header.length;
   // Right-align columns whose cells are all numbers, unless the author set an alignment.
@@ -198,7 +211,7 @@ function MarkdownTable({ block }) {
           <thead>
             <tr>
               {block.header.map((cell, c) => (
-                <th key={c} style={{ textAlign: align[c] || 'left' }}>{renderInline(cell, `h${c}`)}</th>
+                <th key={c} style={{ textAlign: align[c] || 'left' }}>{inlineNodes(cell, `h${c}`)}</th>
               ))}
             </tr>
           </thead>
@@ -207,7 +220,7 @@ function MarkdownTable({ block }) {
               <tr key={r} style={{ '--row': Math.min(r, 14) }}>
                 {Array.from({ length: columns }, (_, c) => (
                   <td key={c} className={align[c] === 'right' ? 'md-num' : undefined} style={{ textAlign: align[c] || 'left' }}>
-                    {renderInline(row[c] || '', `r${r}c${c}`)}
+                    {inlineNodes(row[c] || '', `r${r}c${c}`)}
                   </td>
                 ))}
               </tr>
@@ -217,7 +230,7 @@ function MarkdownTable({ block }) {
       </div>
     </figure>
   );
-}
+});
 
 function CodeBlock({ block }) {
   const [copied, setCopied] = useState(false);
@@ -240,28 +253,35 @@ function CodeBlock({ block }) {
   );
 }
 
-function ListView({ list, depth = 0 }) {
+const ListView = React.memo(function ListView({ list, depth = 0 }) {
   const Tag = list.ordered ? 'ol' : 'ul';
   return (
     <Tag className={`md-list ${list.ordered ? 'md-ol' : 'md-ul'}`} start={list.ordered ? list.start : undefined} data-depth={depth}>
       {list.items.map((item, idx) => (
         <li key={idx} className="md-li">
-          {renderInline(item.text, `l${depth}-${idx}`)}
+          {inlineNodes(item.text, `l${depth}-${idx}`)}
           {item.children && <ListView list={item.children} depth={depth + 1} />}
         </li>
       ))}
     </Tag>
   );
-}
+});
 
-function Block({ block }) {
+function BlockView({ block }) {
+  // The inline regexes only depend on the block, which parseBlocks keeps stable for unchanged content.
+  const inline = useMemo(() => {
+    if (block.type === 'heading') return renderInline(block.text, 'h');
+    if (block.type === 'paragraph') return renderInline(block.text, 'p');
+    return null;
+  }, [block]);
+
   switch (block.type) {
     case 'heading': {
       const level = Math.min(block.level + 1, 5);
       const Tag = `h${level}`;
-      return <Tag className={`md-h md-h${block.level}`}>{renderInline(block.text, 'h')}</Tag>;
+      return <Tag className={`md-h md-h${block.level}`}>{inline}</Tag>;
     }
-    case 'paragraph': return <p className="md-p">{renderInline(block.text, 'p')}</p>;
+    case 'paragraph': return <p className="md-p">{inline}</p>;
     case 'list': return <ListView list={block.list} />;
     case 'quote': return <blockquote className="md-quote">{block.blocks.map((b, i) => <Block key={i} block={b} />)}</blockquote>;
     case 'hr': return <hr className="md-hr" />;
@@ -271,7 +291,9 @@ function Block({ block }) {
   }
 }
 
-export default function MarkdownRenderer({ content, animate = false }) {
+const Block = React.memo(BlockView);
+
+function MarkdownRenderer({ content, animate = false }) {
   const blocks = useMemo(() => (content ? parseBlocks(content) : []), [content]);
   if (!blocks.length) return null;
   return (
@@ -284,3 +306,6 @@ export default function MarkdownRenderer({ content, animate = false }) {
     </div>
   );
 }
+
+// Memoized: the drawer re-renders on every agent event, and an untouched reply should not be re-diffed.
+export default React.memo(MarkdownRenderer);

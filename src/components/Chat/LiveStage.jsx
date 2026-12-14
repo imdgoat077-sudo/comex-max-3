@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import gsap from 'gsap';
 import { MotionPathPlugin } from 'gsap/MotionPathPlugin';
 
@@ -18,8 +18,23 @@ gsap.registerPlugin(MotionPathPlugin);
  * Driven by GSAP; with prefers-reduced-motion everything renders still, in its current state.
  */
 
-const reduceMotion = () => typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+const REDUCE_QUERY = '(prefers-reduced-motion: reduce)';
+const reduceMotion = () => typeof window !== 'undefined' && !!window.matchMedia?.(REDUCE_QUERY).matches;
 const SVG_NS = 'http://www.w3.org/2000/svg';
+
+// Tracks the system setting, so a ticker loop added for a running animation is removed when motion is reduced (and
+// added back when it is allowed again) without remounting the component.
+function useReducedMotion() {
+  const [reduce, setReduce] = useState(reduceMotion);
+  useEffect(() => {
+    const mq = window.matchMedia?.(REDUCE_QUERY);
+    if (!mq?.addEventListener) return undefined;
+    const onChange = (event) => setReduce(event.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+  return reduce;
+}
 
 // ── single agent ────────────────────────────────────────────────────────────────────────────────
 const ORBIT_DOTS = 3;
@@ -37,6 +52,7 @@ function orbitPoint(t, angle, R, focal) {
 
 export function OrbitMark({ size = 24 }) {
   const svg = useRef(null);
+  const reduce = useReducedMotion();
 
   useLayoutEffect(() => {
     const dots = [...svg.current.children];
@@ -55,11 +71,11 @@ export function OrbitMark({ size = 24 }) {
       [...pts].sort((p, q) => p.z - q.z).forEach(({ dot }) => svg.current.appendChild(dot));   // nearer dots on top
     };
     draw();
-    if (reduceMotion()) return undefined;
+    if (reduce) return undefined;
     const tick = (_t, dt) => { state.t += dt / 1000; draw(); };
     gsap.ticker.add(tick);
     return () => gsap.ticker.remove(tick);
-  }, []);
+  }, [reduce]);
 
   return (
     <svg ref={svg} className="orbit-mark" width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
@@ -81,6 +97,7 @@ export function SwarmOrbit({ agents = [], phase = 'working', size = 44 }) {
   const svg = useRef(null);
   const live = useRef(null);
   const api = useRef(null);
+  const reduce = useReducedMotion();
   live.current = { list, phase };
   const stateKey = `${phase}|${list.map((a) => a.status).join(',')}`;
 
@@ -89,7 +106,7 @@ export function SwarmOrbit({ agents = [], phase = 'working', size = 44 }) {
     const group = el.querySelector('.so-dots');
     const core = el.querySelector('.so-core');
     const check = el.querySelector('.so-check');
-    const still = reduceMotion();
+    const still = reduce;
     const S = { t: 0, dots: [], core: 0, check: 0, born: false };
 
     const frame = (dt) => {
@@ -148,7 +165,7 @@ export function SwarmOrbit({ agents = [], phase = 'working', size = 44 }) {
     const tick = (_t, ms) => frame(Math.min(0.05, ms / 1000));
     gsap.ticker.add(tick);
     return () => { gsap.ticker.remove(tick); api.current = null; };
-  }, []);
+  }, [reduce]);
 
   // reduced motion has no ticker: repaint when something changed
   useLayoutEffect(() => { if (api.current?.still) api.current.frame(0); }, [stateKey]);
@@ -170,12 +187,13 @@ export function SwarmOrbit({ agents = [], phase = 'working', size = 44 }) {
 // One line of text. The light moving through it is a CSS variable animated here; a changed text rises in as the old one lifts away.
 export function ShimmerLabel({ text, className = '' }) {
   const box = useRef(null);
+  const reduce = useReducedMotion();
 
   useLayoutEffect(() => {
-    if (reduceMotion()) return undefined;
+    if (reduce) return undefined;
     const sweep = gsap.fromTo(box.current, { '--shine': 100 }, { '--shine': 0, duration: 2.3, ease: 'none', repeat: -1, repeatDelay: 0.25 });
     return () => sweep.kill();
-  }, []);
+  }, [reduce]);
 
   useLayoutEffect(() => {
     const el = box.current;
@@ -186,11 +204,11 @@ export function ShimmerLabel({ text, className = '' }) {
     next.textContent = text;
     el.appendChild(next);
     if (!current) return;
-    if (reduceMotion()) { current.remove(); return; }
+    if (reduce) { current.remove(); return; }
     current.setAttribute('aria-hidden', 'true');
     gsap.to(current, { opacity: 0, y: -7, filter: 'blur(3px)', duration: 0.22, ease: 'power2.in', onComplete: () => current.remove() });
     gsap.fromTo(next, { opacity: 0, y: 8, filter: 'blur(3px)' }, { opacity: 1, y: 0, filter: 'blur(0px)', duration: 0.5, ease: 'power3.out', delay: 0.12, clearProps: 'filter,transform' });
-  }, [text]);
+  }, [text, reduce]);
 
   return <span ref={box} className={`shimmer ${className}`} />;
 }
@@ -219,10 +237,11 @@ export function SwarmStage({ agents = [], phase = 'working' }) {
   const root = useRef(null);
   const api = useRef(null);
   const prev = useRef(null);
+  const reduce = useReducedMotion();
 
   useLayoutEffect(() => {
     const el = root.current;
-    const still = reduceMotion();
+    const still = reduce;
     const ctx = gsap.context(() => {
       if (!still) {
         // the planner breathes
@@ -231,7 +250,7 @@ export function SwarmStage({ agents = [], phase = 'working' }) {
     }, el);
     api.current = { still, ctx, loops: {} };
     return () => { Object.values(api.current?.loops || {}).forEach((l) => l.forEach((t) => t.kill())); ctx.revert(); api.current = null; prev.current = null; };
-  }, [n, planning]);
+  }, [n, planning, reduce]);
 
   // react to agents changing state: dispatch, steps, finishing, comparing
   useEffect(() => {
