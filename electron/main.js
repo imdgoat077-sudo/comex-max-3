@@ -6,8 +6,10 @@ import { TabManager, LAUNCHPAD, GROUP_COLORS, ID_PATTERN } from './tab_manager.j
 import { ASKABLE, Bookmarks, History, JsonFile, PermissionDecisions, originOf } from './stores.js';
 import { parseMaxOffscreenViews, selectOffscreenWorkerIds } from './offscreen_pool.js';
 import { createDownloadTracker, startDownloadsHttpServer } from './downloads.js';
+import { createClipboardAdapter } from './clipboard.js';
 
 const downloadTracker = createDownloadTracker(15);
+const clipboardAdapter = createClipboardAdapter(clipboard);
 let downloadsServerHandle = null;
 
 const __filename = fileURLToPath(import.meta.url);
@@ -1090,7 +1092,7 @@ app.whenReady().then(() => {
   initState();
   installPermissionHandlers();
   downloadTracker.attachSession(session.defaultSession);
-  startDownloadsHttpServer(downloadTracker)
+  startDownloadsHttpServer(downloadTracker, { clipboard: clipboardAdapter })
     .then((handle) => {
       downloadsServerHandle = handle;
     })

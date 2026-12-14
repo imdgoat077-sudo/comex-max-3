@@ -182,6 +182,9 @@ try:
         gdocs_read_text as _comex_gdocs_read_text,
         recent_downloads as _comex_recent_downloads,
         read_document,
+        clipboard_read as _comex_clipboard_read,
+        clipboard_write as _comex_clipboard_write,
+        paste_clipboard as _comex_paste_clipboard,
     )
 
     def fast_fetch(urls, timeout_s=8.0, headers=None, cookies=False, **kw):
@@ -254,6 +257,17 @@ try:
     def recent_downloads(limit=5, wait_s=3.0, **kw):
         kw.setdefault("cdp_url", _comex_os.environ.get("BU_CDP_URL"))
         return _comex_recent_downloads(limit=limit, wait_s=wait_s, **kw)
+
+    def clipboard_read(timeout_s=2.0, **kw):
+        return _comex_clipboard_read(timeout_s=timeout_s, **kw)
+
+    def clipboard_write(text="", html=None, timeout_s=2.0, **kw):
+        return _comex_clipboard_write(text=text, html=html, timeout_s=timeout_s, **kw)
+
+    def paste_clipboard(text=None, html=None, timeout_s=2.0, **kw):
+        kw.setdefault("cdp_fn", globals().get("cdp"))
+        kw.setdefault("target_id", globals().get("_t"))
+        return _comex_paste_clipboard(text=text, html=html, timeout_s=timeout_s, **kw)
 except Exception:
     pass
 

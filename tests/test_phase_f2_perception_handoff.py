@@ -24,7 +24,13 @@ import agent_service as _as
 import vspc.compiler as vspc_compiler
 from nervous.cdp_session import TabSessionContext, ref_selector
 from nervous.page_io import PageIOError, format_failure_diagnostic, select_option
-from services.harness_helpers import read_document, recent_downloads
+from services.harness_helpers import (
+    clipboard_read,
+    clipboard_write,
+    paste_clipboard,
+    read_document,
+    recent_downloads,
+)
 from services.harness_runtime import HARNESS_HELPERS, execute_harness
 from services.tool_service import (
     ComexToolService,
@@ -1014,3 +1020,155 @@ def test_f2_turn0_static_prefix_and_harness_docstring_bounds():
     assert len(lines) <= 12
     assert "recent_downloads" in harness_tool.description
     assert "read_document" in harness_tool.description
+    assert "clipboard_read" in harness_tool.description
+    assert "clipboard_write" in harness_tool.description
+    assert "paste_clipboard" in harness_tool.description
+
+
+def _start_mock_clipboard_server():
+    store = {"text": "", "html": ""}
+
+    class _CbHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path != "/clipboard":
+                self.send_response(404)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"ok": True, "text": store["text"], "html": store["html"]}).encode("utf-8"))
+
+        def do_POST(self):
+            if self.path != "/clipboard":
+                self.send_response(404)
+                self.end_headers()
+                return
+            length = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(length).decode("utf-8")
+            body = json.loads(raw or "{}")
+            store["text"] = str(body.get("text") or "")
+            store["html"] = str(body.get("html") or "")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(
+                json.dumps({"ok": True, "text_len": len(store["text"]), "html_len": len(store["html"])}).encode("utf-8")
+            )
+
+        def log_message(self, *args):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), _CbHandler)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    return srv, store
+
+
+def test_f2_clipboard_read_write_and_paste_cdp():
+    srv, store = _start_mock_clipboard_server()
+    cb_url = f"http://127.0.0.1:{srv.server_port}/clipboard"
+    try:
+        tsv = "Name\tScore\nAlice\t98"
+        html = "<table><tr><th>Name</th><th>Score</th></tr><tr><td>Alice</td><td>98</td></tr></table>"
+        wr = clipboard_write(tsv, html=html, clipboard_url=cb_url)
+        assert wr == {"ok": True, "text_len": len(tsv), "html_len": len(html), "error": None}
+
+        rd = clipboard_read(clipboard_url=cb_url)
+        assert rd == {"ok": True, "text": tsv, "html": html, "error": None}
+
+        cdp_calls = []
+
+        def _fake_cdp(method, **params):
+            cdp_calls.append((method, params))
+            return {}
+
+        pasted = paste_clipboard("Row1\tVal1", html="<b>Row1</b>", cdp_fn=_fake_cdp, clipboard_url=cb_url)
+        assert pasted == {"ok": True, "pasted": True, "text_len": 9, "html_len": 11, "error": None}
+        assert store["text"] == "Row1\tVal1"
+        assert store["html"] == "<b>Row1</b>"
+        assert len(cdp_calls) == 2
+        assert cdp_calls[0][0] == "Input.dispatchKeyEvent"
+        assert cdp_calls[0][1]["type"] == "rawKeyDown"
+        assert cdp_calls[0][1]["key"] == "v"
+        assert cdp_calls[0][1]["code"] == "KeyV"
+        assert cdp_calls[0][1]["windowsVirtualKeyCode"] == 86
+        assert cdp_calls[0][1]["commands"] == ["paste"]
+        assert cdp_calls[0][1]["modifiers"] == (4 if sys.platform == "darwin" else 2)
+        assert cdp_calls[1][1]["type"] == "keyUp"
+
+        # Preload isolation check: untrusted web pages must never have clipboard exposed via preload.js
+        preload_text = (Path(REPO_ROOT) / "electron" / "preload.js").read_text(encoding="utf-8")
+        assert "clipboard" not in preload_text.lower()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_f2_warm_worker_inherits_clipboard_helpers(tmp_path):
+    srv, store = _start_mock_clipboard_server()
+    cb_url = f"http://127.0.0.1:{srv.server_port}/clipboard"
+    slot_dir = tmp_path / "slot0"
+    slot_dir.mkdir()
+    fake_pkg_root = tmp_path / "fake_pkgs"
+    bh_pkg = fake_pkg_root / "browser_harness"
+    bh_pkg.mkdir(parents=True)
+    (bh_pkg / "__init__.py").write_text("", encoding="utf-8")
+    (bh_pkg / "admin.py").write_text(
+        "def daemon_alive(): return True\n"
+        "def require_existing_daemon(): return None\n"
+        "def ensure_daemon(): return None\n",
+        encoding="utf-8",
+    )
+    (bh_pkg / "helpers.py").write_text(
+        "CDP_EVENTS = []\n"
+        "def _send(payload, response_timeout=5.0): return {'ok': True}\n"
+        "def cdp(method, **kwargs):\n"
+        "    CDP_EVENTS.append((method, kwargs))\n"
+        "    return {'sessionId': 'S_1'}\n",
+        encoding="utf-8",
+    )
+
+    slots: asyncio.Queue = asyncio.Queue()
+    slots.put_nowait(str(slot_dir))
+    dummy_bh = tmp_path / "dummy-bh"
+    dummy_bh.write_text("#!/bin/sh\n", encoding="utf-8")
+    env = {
+        "PYTHONPATH": str(fake_pkg_root),
+        "HARNESS_REPO_ROOT": REPO_ROOT,
+        "COMEX_CLIPBOARD_URL": cb_url,
+        "COMEX_WARM_SKIP_DAEMON_INIT": "0",
+    }
+    code = """
+import json
+from browser_harness import helpers as _bh_h
+w = clipboard_write("A\\tB", html="<b>A</b>")
+r = clipboard_read()
+p = paste_clipboard("Pasted\\tTSV", html="<i>Pasted</i>")
+paste_evs = [e for e in _bh_h.CDP_EVENTS if e[0] == "Input.dispatchKeyEvent"]
+print(json.dumps({"w": w, "r": r, "p": p, "paste_count": len(paste_evs), "paste_cmds": paste_evs[0][1].get("commands") if paste_evs else []}))
+"""
+    try:
+        res = asyncio.run(
+            execute_harness(
+                bh_bin=str(dummy_bh),
+                target_id="warm-cb-test",
+                code=code,
+                env=env,
+                slots=slots,
+                timeout_s=10,
+                helpers_preamble=HARNESS_HELPERS,
+                warm_python_bin=sys.executable,
+            )
+        )
+        assert res.ok is True, res.output
+        parsed = json.loads(res.output.strip().splitlines()[-1])
+        assert parsed["w"]["ok"] is True
+        assert parsed["r"] == {"ok": True, "text": "A\tB", "html": "<b>A</b>", "error": None}
+        assert parsed["p"] == {"ok": True, "pasted": True, "text_len": 10, "html_len": 13, "error": None}
+        assert parsed["paste_count"] == 2
+        assert parsed["paste_cmds"] == ["paste"]
+        assert store["text"] == "Pasted\tTSV"
+    finally:
+        srv.shutdown()
+        srv.server_close()

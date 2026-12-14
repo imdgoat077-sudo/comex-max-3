@@ -13,6 +13,7 @@ import inspect
 import json
 import os
 import re
+import subprocess
 import sys
 import threading
 import time
@@ -1559,6 +1560,20 @@ def gdocs_read_text(
 _DEFAULT_ELECTRON_CONTROL_FILE = os.path.expanduser("~/.comex/electron_control.json")
 
 
+def _read_electron_control(control_file: Optional[str] = None) -> dict[str, Any]:
+    ctrl = (
+        str(control_file).strip()
+        if control_file
+        else os.environ.get("COMEX_ELECTRON_CONTROL_FILE") or _DEFAULT_ELECTRON_CONTROL_FILE
+    )
+    try:
+        with open(os.path.expanduser(ctrl), "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
 def _discover_downloads_url(
     downloads_url: Optional[str] = None,
     control_file: Optional[str] = None,
@@ -1568,18 +1583,26 @@ def _discover_downloads_url(
     env_url = os.environ.get("COMEX_DOWNLOADS_URL")
     if env_url and env_url.strip():
         return env_url.strip()
-    ctrl = (
-        str(control_file).strip()
-        if control_file
-        else os.environ.get("COMEX_ELECTRON_CONTROL_FILE") or _DEFAULT_ELECTRON_CONTROL_FILE
-    )
-    try:
-        with open(os.path.expanduser(ctrl), "r", encoding="utf-8") as fh:
-            data = json.load(fh)
-        if isinstance(data, dict) and data.get("downloads_url"):
-            return str(data["downloads_url"]).strip()
-    except Exception:
-        pass
+    val = _read_electron_control(control_file=control_file).get("downloads_url")
+    return str(val).strip() if val else None
+
+
+def _discover_clipboard_url(
+    clipboard_url: Optional[str] = None,
+    control_file: Optional[str] = None,
+) -> Optional[str]:
+    if clipboard_url and str(clipboard_url).strip():
+        return str(clipboard_url).strip()
+    env_url = os.environ.get("COMEX_CLIPBOARD_URL")
+    if env_url and env_url.strip():
+        return env_url.strip()
+    data = _read_electron_control(control_file=control_file)
+    if data.get("clipboard_url"):
+        return str(data["clipboard_url"]).strip()
+    dl_url = data.get("downloads_url")
+    if dl_url and "/downloads/" in str(dl_url):
+        base = str(dl_url).split("/downloads/", 1)[0].rstrip("/")
+        return f"{base}/clipboard"
     return None
 
 
@@ -1904,3 +1927,176 @@ def read_document(path: str, max_chars: int = 20000) -> dict[str, Any]:
             "pages": None,
             "error": f"Failed to read document: {exc}",
         }
+
+
+def _html_to_plain_text(html: str) -> str:
+    txt = re.sub(r"<style[\s\S]*?</style>", " ", html, flags=re.IGNORECASE)
+    txt = re.sub(r"<script[\s\S]*?</script>", " ", txt, flags=re.IGNORECASE)
+    txt = re.sub(r"<br\s*/?>", "\n", txt, flags=re.IGNORECASE)
+    txt = re.sub(r"</(?:tr|p|div|li|h[1-6]|blockquote)>", "\n", txt, flags=re.IGNORECASE)
+    txt = re.sub(r"<t[dh][^>]*>", "\t", txt, flags=re.IGNORECASE)
+    txt = re.sub(r"<[^>]+>", "", txt)
+    txt = txt.replace("\r\n", "\n").replace("\n\t", "\n")
+    return re.sub(r"\n{3,}", "\n\n", txt).strip()
+
+
+def clipboard_read(
+    timeout_s: float = 2.0,
+    *,
+    clipboard_url: Optional[str] = None,
+    control_file: Optional[str] = None,
+) -> dict[str, Any]:
+    """Read system clipboard (``text`` + ``html``) via Electron loopback server, falling back to ``pbpaste``."""
+    url = _discover_clipboard_url(clipboard_url=clipboard_url, control_file=control_file)
+    last_err: Optional[str] = None
+    if url:
+        try:
+            with httpx.Client(timeout=float(timeout_s), trust_env=False) as client:
+                resp = client.get(url)
+            if resp.status_code == 200:
+                payload = resp.json()
+                if isinstance(payload, dict) and payload.get("ok"):
+                    return {
+                        "ok": True,
+                        "text": str(payload.get("text") or ""),
+                        "html": str(payload.get("html") or ""),
+                        "error": None,
+                    }
+            last_err = f"HTTP {resp.status_code}"
+        except Exception as exc:
+            last_err = str(exc)
+
+    if sys.platform == "darwin":
+        try:
+            proc = subprocess.run(
+                ["pbpaste"],
+                capture_output=True,
+                text=True,
+                timeout=float(timeout_s),
+                check=False,
+            )
+            if proc.returncode == 0:
+                return {"ok": True, "text": proc.stdout or "", "html": "", "error": None}
+            last_err = proc.stderr.strip() or f"pbpaste exited {proc.returncode}"
+        except Exception as exc:
+            last_err = str(exc)
+
+    return {"ok": False, "text": "", "html": "", "error": last_err or "Clipboard endpoint unavailable"}
+
+
+def clipboard_write(
+    text: str = "",
+    html: Optional[str] = None,
+    timeout_s: float = 2.0,
+    *,
+    clipboard_url: Optional[str] = None,
+    control_file: Optional[str] = None,
+) -> dict[str, Any]:
+    """Write ``text`` and optional ``html`` atomically via Electron loopback server, falling back to ``pbcopy``."""
+    plain = "" if text is None else str(text)
+    html_str = None if html is None else str(html)
+    url = _discover_clipboard_url(clipboard_url=clipboard_url, control_file=control_file)
+    last_err: Optional[str] = None
+    if url:
+        body: dict[str, Any] = {"text": plain}
+        if html_str is not None:
+            body["html"] = html_str
+        try:
+            with httpx.Client(timeout=float(timeout_s), trust_env=False) as client:
+                resp = client.post(url, json=body)
+            if resp.status_code == 200:
+                payload = resp.json()
+                if isinstance(payload, dict) and payload.get("ok"):
+                    return {
+                        "ok": True,
+                        "text_len": int(payload.get("text_len") or len(plain)),
+                        "html_len": int(payload.get("html_len") or (len(html_str) if html_str else 0)),
+                        "error": None,
+                    }
+            last_err = f"HTTP {resp.status_code}"
+        except Exception as exc:
+            last_err = str(exc)
+
+    if sys.platform == "darwin":
+        fallback_plain = plain if plain else (_html_to_plain_text(html_str) if html_str else "")
+        try:
+            proc = subprocess.run(
+                ["pbcopy"],
+                input=fallback_plain,
+                capture_output=True,
+                text=True,
+                timeout=float(timeout_s),
+                check=False,
+            )
+            if proc.returncode == 0:
+                return {"ok": True, "text_len": len(fallback_plain), "html_len": 0, "error": None}
+            last_err = proc.stderr.strip() or f"pbcopy exited {proc.returncode}"
+        except Exception as exc:
+            last_err = str(exc)
+
+    return {"ok": False, "text_len": 0, "html_len": 0, "error": last_err or "Clipboard endpoint unavailable"}
+
+
+def paste_clipboard(
+    text: Optional[str] = None,
+    html: Optional[str] = None,
+    cdp_fn: Optional[Callable[..., Any]] = None,
+    timeout_s: float = 2.0,
+    *,
+    clipboard_url: Optional[str] = None,
+    control_file: Optional[str] = None,
+    target_id: Optional[str] = None,
+    cdp_url: Optional[str] = None,
+    ws_url: Optional[str] = None,
+) -> dict[str, Any]:
+    """Optionally populate system clipboard (``text``/``html``), then trigger native OS paste via CDP."""
+    text_len = 0
+    html_len = 0
+    if text is not None or html is not None:
+        wr = clipboard_write(
+            text="" if text is None else str(text),
+            html=html,
+            timeout_s=timeout_s,
+            clipboard_url=clipboard_url,
+            control_file=control_file,
+        )
+        if not wr.get("ok"):
+            return {
+                "ok": False,
+                "pasted": False,
+                "text_len": 0,
+                "html_len": 0,
+                "error": wr.get("error") or "clipboard_write failed",
+            }
+        text_len = int(wr.get("text_len") or 0)
+        html_len = int(wr.get("html_len") or 0)
+
+    mods = 4 if sys.platform == "darwin" else 2
+    down_params = {
+        "type": "rawKeyDown",
+        "key": "v",
+        "code": "KeyV",
+        "windowsVirtualKeyCode": 86,
+        "nativeVirtualKeyCode": 86,
+        "modifiers": mods,
+        "commands": ["paste"],
+    }
+    up_params = {
+        "type": "keyUp",
+        "key": "v",
+        "code": "KeyV",
+        "windowsVirtualKeyCode": 86,
+        "nativeVirtualKeyCode": 86,
+        "modifiers": mods,
+    }
+    try:
+        if cdp_fn is not None:
+            cdp_fn("Input.dispatchKeyEvent", **down_params)
+            cdp_fn("Input.dispatchKeyEvent", **up_params)
+        else:
+            with _SidecarTargetCDP(target_id=target_id, cdp_url=cdp_url, ws_url=ws_url, enable_network=False) as sidecar:
+                sidecar.call("Input.dispatchKeyEvent", down_params, timeout_s=float(timeout_s))
+                sidecar.call("Input.dispatchKeyEvent", up_params, timeout_s=float(timeout_s))
+        return {"ok": True, "pasted": True, "text_len": text_len, "html_len": html_len, "error": None}
+    except Exception as exc:
+        return {"ok": False, "pasted": False, "text_len": text_len, "html_len": html_len, "error": str(exc)}

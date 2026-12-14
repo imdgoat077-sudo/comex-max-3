@@ -2215,6 +2215,7 @@ Optional "postconditions":[{"type":T,"expected":E}] on any step (text_contains, 
         - fast_type(selector, text, clear_first=False, mode='instant'|'keys')
         - with sniff_json(url_pattern='') as cap: ... + replay_fetch(url, method='GET', body=None)
         - gdocs_read_text() -> Docs text; recent_downloads(limit=5) / read_document(path, max_chars=20000)
+        - clipboard_read() / clipboard_write(text, html=None) / paste_clipboard(text=None, html=None)
         - save_scratch(key, data); progress(msg); _tab_state -> per-tab persistent dict; stay on own tab."""
         if (err := _need_service("run_browser_harness")):
             return err

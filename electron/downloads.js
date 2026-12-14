@@ -113,14 +113,57 @@ export function createDownloadTracker(maxEntries = DEFAULT_MAX_DOWNLOADS) {
   };
 }
 
+export const DEFAULT_MAX_CLIPBOARD_BODY_BYTES = 5 * 1024 * 1024;
+
+function _readJsonBody(req, maxBytes = DEFAULT_MAX_CLIPBOARD_BODY_BYTES) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    let settled = false;
+    req.on('data', (chunk) => {
+      if (settled) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.length;
+      if (total > maxBytes) {
+        settled = true;
+        chunks.length = 0;
+        const err = new Error('Payload exceeds 5 MiB limit');
+        err.statusCode = 413;
+        reject(err);
+        req.resume();
+        return;
+      }
+      chunks.push(buf);
+    });
+    req.on('end', () => {
+      if (settled) return;
+      settled = true;
+      try {
+        const raw = Buffer.concat(chunks).toString('utf8').trim();
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch {
+        const err = new Error('Invalid JSON payload');
+        err.statusCode = 400;
+        reject(err);
+      }
+    });
+    req.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
+  });
+}
+
 /**
- * Start a lightweight loopback HTTP endpoint exposing recent Electron downloads.
+ * Start a lightweight loopback HTTP endpoint exposing recent Electron downloads
+ * and main-process clipboard read/write.
  */
 export function startDownloadsHttpServer(
   tracker,
-  { controlFilePath = DEFAULT_CONTROL_FILE, host = '127.0.0.1', port = 0 } = {},
+  { controlFilePath = DEFAULT_CONTROL_FILE, host = '127.0.0.1', port = 0, clipboard = null } = {},
 ) {
-  const server = http.createServer((req, res) => {
+  const server = http.createServer(async (req, res) => {
     try {
       const parsed = new URL(req.url || '/', `http://${host}`);
       if (req.method === 'GET' && parsed.pathname === '/downloads/recent') {
@@ -135,10 +178,31 @@ export function startDownloadsHttpServer(
         res.end(body);
         return;
       }
+      if (clipboard && parsed.pathname === '/clipboard') {
+        if (req.method === 'GET') {
+          const result = await clipboard.readClipboard();
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ ok: true, text: result.text || '', html: result.html || '' }));
+          return;
+        }
+        if (req.method === 'POST') {
+          const payload = await _readJsonBody(req, DEFAULT_MAX_CLIPBOARD_BODY_BYTES);
+          const result = await clipboard.writeClipboard({
+            text: payload?.text ?? '',
+            html: payload?.html ?? null,
+          });
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ ok: true, text_len: result.text_len, html_len: result.html_len }));
+          return;
+        }
+      }
       res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ ok: false, error: 'not_found' }));
     } catch (err) {
-      res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+      const code = Number(err?.statusCode) || 500;
+      const hdrs = { 'Content-Type': 'application/json; charset=utf-8' };
+      if (code === 413) hdrs.Connection = 'close';
+      res.writeHead(code, hdrs);
       res.end(JSON.stringify({ ok: false, error: err?.message || String(err) }));
     }
   });
@@ -159,6 +223,7 @@ export function startDownloadsHttpServer(
               {
                 pid: process.pid,
                 downloads_url: `${baseUrl}/downloads/recent`,
+                clipboard_url: `${baseUrl}/clipboard`,
                 started_at_ms: Date.now(),
               },
               null,
@@ -179,7 +244,13 @@ export function startDownloadsHttpServer(
         }
         return new Promise((done) => server.close(() => done()));
       };
-      resolve({ server, port: boundPort, url: `${baseUrl}/downloads/recent`, close });
+      resolve({
+        server,
+        port: boundPort,
+        url: `${baseUrl}/downloads/recent`,
+        clipboardUrl: `${baseUrl}/clipboard`,
+        close,
+      });
     });
   });
 }
